@@ -1,66 +1,34 @@
-# Rustify 0.2.3
+# Rustify 0.2.4 (AJOffishal fork)
 
-A focused update after 0.2.2: Canvas in every theme, playlist mixes synced from Spotify, tempo targets in BPM, and fixes across playback, Connect, downloads and the interface.
+Find songs inside playlists and albums, plus the latest fixes from [the original Rustify](https://github.com/Davidonchik/rustify).
 
 ## What’s new
 
-- **Canvas in every theme:** the Now Playing view shows the track’s Canvas video behind its header in Spotify, Liquid Glass and Apple Music, with the title and artists over it and a smooth fade into the panel.
-- **Playlist Mix sync:** playlists with Mix enabled on Spotify bring their custom transitions into Rustify, and your own changes stay on this computer.
-- **Tempo targets:** switch every song at once between percent and a target BPM, including from Auto.
-- **Queue and window:** remove songs from the user queue, and Rustify remembers its window size and position between launches.
+- **Find in playlist:** press **Ctrl+F** in a playlist, Liked Songs or an album, or use the magnifier button. On pages without songs to find, Ctrl+F goes to the main search.
+- **Any order:** search by title, artist and album together. `artist - song`, `song - artist` and `album song` find the same song, and part of a word is enough.
+- **No special characters needed:** `beyonce` finds Beyoncé, and `acdc` finds AC/DC.
+- **Local files** use the same search, now including albums.
+- Esc clears the search. The shortcut can be changed in **Settings → Keyboard**.
 
-## Interface and themes
+## Fixes from the original
 
-- The song details view now has the Canvas header, Lyrics preview, a compact About the artist card with follow button, Credits and Next in queue.
-- Liquid Glass stays dark over bright covers instead of turning white on the glass panels.
-- Check marks and plus buttons use each theme’s own symbols everywhere.
-- Scroll bars stay clear of covers and rows, wheel scrolling stops bouncing at list edges, and Themes is aligned with Settings.
-- The active Mix button is highlighted without a glow, the player bar leaves room for the quality line, and the library loading spinner is centered.
-- Hover no longer passes through an overlay to the page below it.
-- macOS finds Xcode 26+ for layered icons and treats miniaturized windows as minimized.
+- A song that stalls while playing is skipped.
+- Rustify starts on AMD graphics cards where a shader stopped it, and opens again after the graphics driver crashed.
 
-## Playback and Connect
+## Installing and updating
 
-- Tracks that stall while loading are skipped, and the load timeout only counts while waiting for a track.
-- The sleep timer pauses a loading track when it expires, and track endings are caught even between sleep-timer polls.
-- The current position is kept when no next track can play; unplayable tracks are skipped in the upcoming queue.
-- Autoplay joins the queue without a context, shuffle repeat shows each queue position once, and removing queue items works from the user queue.
-- When the last track ends, the playback position is preserved, including when the duration is unknown.
-- Connect keeps a play from disappearing when a song is paused, moved or cut off, evicts stale tracks from the transfer cache, and keeps pending requests and metadata lookups in flight.
-- Failed Connect lookups are retried, refused formats expire, and GraphQL errors and empty replies are rejected.
-- 5.1 audio downmixes now include the center and surround channels.
-- Starting a song while Rustify was hidden restores the window.
-- Playback no longer crashes on AMD GPUs at startup; startup stages are recorded in the GPU trace for crash reports.
+If you have the original Rustify, download this version once and install it over the old one. After that, **Settings → Check for updates** looks for new versions of this fork.
 
-## Downloads, files and fixes
-
-- Download exports keep Unicode file names within the filename byte limit, publish without replacing another file, and leave partial exports untouched.
-- Removing downloads runs in a worker and saves the manifest before deleting offline audio.
-- The selected download quality is used for cache lookups, and replacing a pinned file keeps the previous copy if the replacement fails.
-- Local files show embedded cover art.
-- OpenLyrics files are identified by their XML root, and XML character references are preserved.
-- Lyrics word endings are found only where a word tag can end.
-- Date added sorting respects UTC offsets and rejects invalid dates.
-- Search continues loading tracks after a video-only page.
-- Library refreshes Liked Songs changed on other devices, rejects incomplete saved status replies, and keeps saved playlist state in the list.
-- Playlist editing keeps the reported total while previewing and keeps contributors with their rows.
-- Settings keep damaged files when their backup fails.
-- The CLI requires an explicit playlist visibility and rejects invalid playlist move destinations.
-- Windows release builds can be signed through SignPath.
-
-## Updating
-
-Choose **Update Now** when prompted or open **Settings → Check for updates**. This works from 0.2.1 and earlier releases with the built-in updater.
+The Windows files are not signed, so SmartScreen may warn about an unknown publisher. The macOS app is ad-hoc signed, see the [macOS guide](https://github.com/AJOffishal/rustify/blob/v0.2.4/MACOS.md#running-on-a-mac).
 
 ## Downloads
 
 | Platform | Files |
 | --- | --- |
-| Windows x64 | `Rustify-0.2.3-windows-x86_64-Setup.exe` (installer) or `Rustify-0.2.3-windows-x86_64.exe` (portable) |
-| macOS 12+ (Apple Silicon and Intel) | `Rustify-0.2.3-macos-universal.dmg` or `.zip` |
-| Linux x86_64 (glibc 2.39+) | `.deb`, `.rpm`, Arch `.pkg.tar.zst`, AppImage, Flatpak, Snap, `.tar.gz`, or the standalone binary |
-| NixOS / Nix | `nix run github:Davidonchik/rustify` or `nix profile install github:Davidonchik/rustify` |
+| Windows x64 | `Rustify-0.2.4-windows-x86_64-Setup.exe` (installer) or `Rustify-0.2.4-windows-x86_64.exe` (portable) |
+| macOS 12+ (Apple Silicon and Intel) | `Rustify-0.2.4-macos-universal.dmg` or `.zip` |
+| Linux x86_64 (glibc 2.39+) | `.deb`, `.rpm`, Arch `.pkg.tar.zst`, AppImage, `.tar.gz`, or the standalone binary |
 
-The macOS app is ad-hoc signed. See the [macOS guide](https://github.com/Davidonchik/rustify/blob/v0.2.3/MACOS.md#running-on-a-mac) for first-launch instructions.
+`SHA256SUMS.txt` has the checksums of all files.
 
-[Full changelog](https://github.com/Davidonchik/rustify/compare/v0.2.2...v0.2.3) · [License and third-party resources](https://github.com/Davidonchik/rustify/tree/v0.2.3#license-and-third-party-resources)
+[All changes](https://github.com/AJOffishal/rustify/compare/f538143...v0.2.4) · [License and third-party resources](https://github.com/AJOffishal/rustify/tree/v0.2.4#license-and-third-party-resources)
