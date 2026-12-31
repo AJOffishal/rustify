@@ -848,7 +848,7 @@ impl Desk {
                 }
             }
         }
-        if !dj {
+        if !dj && !self.extra.hide_mix {
             let size = transport_mix_size(ui, k, named);
             let b = rect(mid.x + (123. + 4.) * k, mid.y - size.y * 0.5, size.x, size.y);
             self.v.mix_button = b;
@@ -884,7 +884,7 @@ impl Desk {
         } else if r.secondary_clicked {
             self.song_menu(ui.ctx)
         }
-        let dj = self.dj_access == Some(true);
+        let dj = self.dj_in_player();
         if small {
             let right = w - 44.;
             let mut mid = right - 62.;
@@ -908,7 +908,7 @@ impl Desk {
         let k = 0.86;
         self.track_line_tempo(ui, sub(a, track, 20., mid - mid_w * 0.5 - 12. - track, 48.), 14.5, tempo.as_ref());
         // DJ plays a set without the Mix button. Having access to it is not enough for that.
-        let mixes = self.audio.context_uri != rustify_core::dj::URI;
+        let mixes = self.audio.context_uri != rustify_core::dj::URI && !self.extra.hide_mix;
         let room = |ui: &mut Ui, named: bool| {
             let mix = if mixes { (123. + 4.) * k + transport_mix_size(ui, k, named).x } else { 0. };
             w - 10. - mid - mix.max(mid_w * 0.5) - 12.
@@ -1030,7 +1030,7 @@ impl Desk {
     /// The rare controls, and in a player of this `width` also what its bar has no room for.
     pub fn more_menu(&mut self, ctx: &mut Context, width: f32) {
         let id = Self::more_id();
-        let (mut close, mut song, mut key, mut tempo, mut mix) = (false, false, false, false, false);
+        let (mut close, mut song, mut key, mut tempo, mut mix, mut dj) = (false, false, false, false, false, false);
         let volume = self.v.more_has_volume;
         let [mini, full] = [shortcuts::Action::MiniPlayer, shortcuts::Action::FullScreen].map(|a| self.extra.shortcuts.label(a));
         rust_glass::widgets::popup::popup(ctx, id, self.v.more, 232., |ui| {
@@ -1048,9 +1048,15 @@ impl Desk {
                 if ui.add(MenuItem::new(label).icon(i).checked(audio.repeat != RepeatMode::Off)).clicked() {
                     self.cycle_repeat_active()
                 }
-                if ui.add(MenuItem::new(tr("Mix all songs")).icon(Icon::Crossfade).checked(self.extra.global_mix.on)).clicked() {
-                    (close, mix) = (true, true)
-                }
+            }
+            if (width < SMALL_BAR || self.extra.hide_mix)
+                && audio.context_uri != rustify_core::dj::URI
+                && ui.add(MenuItem::new(tr("Mix all songs")).icon(Icon::Crossfade).checked(self.extra.global_mix.on)).clicked()
+            {
+                (close, mix) = (true, true)
+            }
+            if self.dj_access == Some(true) && self.extra.hide_dj && ui.add(MenuItem::new(tr("Spotify DJ")).icon(Icon::Disc).checked(self.dj.open)).clicked() {
+                (close, dj) = (true, true)
             }
             if let Some(t) = audio.now_playing.as_ref().filter(|t| width < SMALL_BAR && t.narration.is_none() && !local_files::is_local_uri(&t.uri)) {
                 if ui.add(MenuItem::new(tr("Liked")).icon(Icon::Heart).checked(self.saved(&t.uri))).clicked() {
@@ -1136,6 +1142,9 @@ impl Desk {
         if mix {
             self.v.mix_button = self.v.more;
             ctx.set_popup(Self::mix_menu_id(), true)
+        }
+        if dj {
+            self.toggle_dj(ctx)
         }
     }
     pub fn full_screen(&mut self) {

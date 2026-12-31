@@ -6269,6 +6269,56 @@ async fn player_buttons_keep_apart_in_narrow_windows() {
         }
     }
 }
+/// Appearance takes the Mix and the DJ button out of the player. Both are behind More then.
+async fn hides_player_buttons(skin: Skin) {
+    let mut w = Walk::playing((1000, 640)).await;
+    w.app.0.set_skin(&mut w.host.ctx, skin);
+    w.wait().await;
+    // Music has no DJ button there.
+    let some = if skin == Skin::Apple { 1 } else { 2 };
+    let names = &[MIX, "Spotify DJ"][..some];
+    let shown = |w: &Walk| buttons_apart(w.host.ctx.access_nodes(), w.app.0.v.floating[0], &format!("{skin:?}")).into_iter().filter(|b| names.contains(b)).count();
+    assert_eq!(shown(&w), some, "they are there at first");
+    w.adjust().await;
+    for name in &["Mix button in the player", "DJ button in the player"][..some] {
+        w.scroll_to(name, 250.).await;
+        w.click(name);
+        w.wait().await;
+    }
+    w.save(&format!("hidden-{skin:?}-settings"));
+    assert!(w.desk().extra.hide_mix && w.desk().extra.hide_dj == (some == 2));
+    assert_eq!(shown(&w), 0, "they are gone");
+    for name in names {
+        w.click("More controls");
+        w.wait().await;
+        w.save(&format!("hidden-{skin:?}-menu"));
+        w.click(name);
+        w.wait().await;
+        let open = if *name == MIX { w.host.ctx.popup_open(Desk::mix_menu_id()) } else { w.desk().dj.open };
+        assert!(open, "{name} opens from the menu");
+        w.tap(Key::Escape);
+        w.wait().await;
+    }
+    w.desk().expand_player();
+    w.wait().await;
+    w.save(&format!("hidden-{skin:?}-stage"));
+    assert!(names.iter().all(|name| w.node(name).is_none()), "nor are they in the big player");
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn player_buttons_hide_in_glass() {
+    hides_player_buttons(Skin::Glass).await
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn player_buttons_hide_in_spotify() {
+    hides_player_buttons(Skin::Spotify).await
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn player_buttons_hide_in_apple() {
+    hides_player_buttons(Skin::Apple).await
+}
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn equalizer() {
