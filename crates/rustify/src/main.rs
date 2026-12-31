@@ -976,7 +976,7 @@ fn run_app() -> Result<(), String> {
 fn graphics_note() -> rust_glass::GraphicsNote {
     let dir = user_data::data_dir();
     let _ = std::fs::create_dir_all(&dir);
-    rust_glass::GraphicsNote { file: dir.join("graphics.txt"), version: concat!(env!("CARGO_PKG_VERSION"), "-amd-test").into() }
+    rust_glass::GraphicsNote { file: dir.join("graphics.txt"), version: concat!(env!("CARGO_PKG_VERSION"), "-crash-test").into() }
 }
 
 fn report_startup_error(error: &str) {
