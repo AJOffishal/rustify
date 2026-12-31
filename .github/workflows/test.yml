@@ -1,48 +1,40 @@
-name: Test
+name: AMD test builds
 
+# Pull request 369 with two changes for a test on a PC with an AMD card. Both builds make the shader for soft images
+# at the start, as 0.2.3 did. The last commit of this branch puts back the one of 0.2.3, which crashes AMD's driver.
 on:
-  push:
-    branches:
-      - main
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  build:
     name: ${{ matrix.name }}
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            name: Linux
-          - os: windows-latest
-            name: Windows
-          - os: macos-15-intel
-            name: macOS
-    runs-on: ${{ matrix.os }}
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "12.0"
+        name: [Rustify-369, Rustify-369-crash-test]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Take the repaired shader
+        if: matrix.name == 'Rustify-369'
+        run: git checkout HEAD~1 -- crates vendor
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
+      - name: Build
+        run: cargo build --locked --release -p rustify
+      - name: Name and checksum
+        shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq pkg-config libasound2-dev libssl-dev \
-            libxkbcommon-dev libwayland-dev libx11-dev libvulkan-dev \
-            libzstd-dev zlib1g-dev
-      - name: Test
-        run: cargo test --locked --workspace
-      - name: Build release
-        run: cargo build --locked --release --workspace
-      - name: Check Apple Silicon target
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add aarch64-apple-darwin
-          cargo check --locked --workspace --target aarch64-apple-darwin
+          mkdir dist
+          cp target/release/rustify.exe "dist/${{ matrix.name }}.exe"
+          cd dist && sha256sum *.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*.exe
+          if-no-files-found: error

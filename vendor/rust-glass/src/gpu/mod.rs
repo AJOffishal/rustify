@@ -1471,6 +1471,8 @@ impl Renderer {
             frame_stats: FrameStats::default(),
             corner: 0.0,
         };
+        // Only for the test. 0.2.3 made this one at the start too, and AMD's driver crashed on it.
+        r.ensure_soft_pipe();
         r.add_image(1, 1, &[255; 4]);
         // Drawn in place of an image that was removed.
         let clear = r.add_image(1, 1, &[0; 4]);
