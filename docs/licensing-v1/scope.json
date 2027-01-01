@@ -84,16 +84,16 @@
     },
     {
       "path": "README.md",
-      "blob": "5b5896d5310cec5ea3f91fb4ab824d67b93d8c4b",
+      "blob": "e7e8e0aec54468caaafafadb81d8ed25ce4c56e6",
       "status": "mit",
-      "description": "Licensing section updated to list the PlayPlay engine source under Schedule A.1 and the snapshot/tables as separate resources. MIT for original project changes under the maintainer’s instructions.",
+      "description": "Download links refreshed for 0.2.4; licensing section lists the PlayPlay engine source under Schedule A.1 and the snapshot/tables as separate resources. MIT for original project changes under the maintainer’s instructions.",
       "holder": "Rustify contributors"
     },
     {
       "path": "README_RU.md",
-      "blob": "7e708360f681a6b8082c96e74938853dc6bb8607",
+      "blob": "406261e7f6fa342e2ed34dd20bd0629cd130f943",
       "status": "mit",
-      "description": "Russian licensing section updated to list the PlayPlay engine source under Schedule A.1 and the snapshot/tables as separate resources. MIT for original project changes under the maintainer’s instructions.",
+      "description": "Download links refreshed for 0.2.4; Russian licensing section lists the PlayPlay engine source under Schedule A.1 and the snapshot/tables as separate resources. MIT for original project changes under the maintainer’s instructions.",
       "holder": "Rustify contributors"
     },
     {
