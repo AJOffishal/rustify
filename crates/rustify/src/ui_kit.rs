@@ -942,6 +942,7 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
     };
     touch_light(&mut p, &gel, Corner::Capsule, 0.16);
     p.icon(b.center(), size * gel.scale, i, muted.lerp(txt, h).lerp(c, t));
+    winter::icon_snow(ui, &r, i, size);
     if r.hovered && !label.is_empty() {
         tooltip(ui.ctx, r.id, r.rect, label)
     }
@@ -954,6 +955,7 @@ pub fn play(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool) -> bo
 pub fn play_in(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool, plain: bool) -> bool {
     let (r, h) = hit(ui, key, a, if on { tr("Pause") } else { tr("Play") });
     let gel = PressEffect::update(ui.ctx, &r, ui.enabled as u8 as f32);
+    winter::icon_snow(ui, &r, Icon::Play, a.height());
     let t = ui.ctx.animate_bool(r.id.with("play"), on, Tuning::PRESS);
     let b = gel.rect.expand(1.2 * h);
     let theme = css::active();
@@ -1117,6 +1119,7 @@ pub fn button(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, si
     let (r, _) = hit(ui, key, a, s);
     let t = turned(ui, r.id.with("sel"), on);
     let (gel, c) = bezel(ui, &r, tone, t);
+    winter::field(ui, &r, gel.rect, css::active().button_radius.unwrap_or(gel.rect.height() * 0.5));
     button_words(ui, a, &gel, s, i, size, Weight::Semibold, c);
     r.clicked()
 }
@@ -1696,6 +1699,7 @@ struct ImageEntry {
     born: f64,
     loaded: f64,
     seen: u64,
+    last_visible: f64,
     aspect: f32,
     blur: ImageId,
     light: f32,
@@ -1705,6 +1709,10 @@ struct ImageEntry {
 // Base RGBA surfaces, before GPU mipmaps, which add a third. Keep the memory
 // cache small; older covers reload quickly from the on-disk cover cache.
 const ART_BUDGET: usize = 64 * 1024 * 1024;
+// Keep a short grace period for scrolling back, then give cold textures up.
+const WARM_ART_BUDGET: usize = 32 * 1024 * 1024;
+const ART_GRACE: f64 = 8.;
+const MAX_ART_FAILURES: usize = 512;
 const MAX_ART_IMAGES: usize = 96;
 const MAX_PENDING_ART: usize = 16;
 /// Covers are kept no larger than this until one is shown larger. A power of two, because older
@@ -1803,10 +1811,12 @@ impl Art {
         }
     }
 
-    fn request(&mut self, ctx: &Context, jobs: &Jobs, url: String) {
+    fn request(&mut self, ctx: &Context, jobs: &Jobs, url: String, full: bool) {
         self.stale.remove(&url);
         if self.reserve(&url, ctx.time, false) {
-            let full = self.full.contains(&url);
+            if full {
+                self.full.insert(url.clone());
+            }
             jobs.image(url, false, full);
         }
     }
@@ -1822,11 +1832,13 @@ impl Art {
         let url = self.source(art, side, ctx.pixels_per_point, quality, ctx.time)?;
         // As in `source`, a picture has to be a bit larger than it is drawn.
         let failed = self.failed.get(&url).is_some_and(|(t, _)| ctx.time - t <= 60.);
-        if side * ctx.pixels_per_point * 1.3 > COVER_PX as f32 && !failed && !self.full.contains(&url) && !self.pending.contains(&url) {
+        let full = side * ctx.pixels_per_point * 1.3 > COVER_PX as f32;
+        if full && !failed && self.pending.len() < MAX_PENDING_ART
+            && self.images.contains_key(&url) && !self.full.contains(&url)
+            && self.pending.insert(url.clone())
+        {
             self.full.insert(url.clone());
-            if self.images.contains_key(&url) && self.pending.insert(url.clone()) {
-                jobs.image(url.clone(), false, true)
-            }
+            jobs.image(url.clone(), false, true)
         }
         let other = urls(art).filter(|u| *u != url).filter_map(|u| Some((self.images.get(&*u)?.bytes, u))).max_by_key(|x| x.0).map(|x| x.1);
         let shown = other.is_some();
@@ -1846,9 +1858,9 @@ impl Art {
         } else {
             // A file that is not listed is large and may be missing: the listed one covers the wait.
             if !shown && art.sources.iter().all(|s| s.url != url) {
-                self.request(ctx, jobs, art.pick(u32::MAX)?)
+                self.request(ctx, jobs, art.pick(u32::MAX)?, false)
             }
-            self.request(ctx, jobs, url);
+            self.request(ctx, jobs, url, full);
             let e = self.images.get_mut(&*other?)?;
             e.born = f64::NEG_INFINITY;
             e
@@ -1905,7 +1917,13 @@ impl Art {
     }
     pub fn trim(&mut self, ctx: &mut Context) {
         let now = ctx.time;
-        for e in self.images.values_mut().filter(|e| now - e.loaded >= COVER_SWAP) {
+        for e in self.images.values_mut() {
+            if ctx.frame.saturating_sub(e.seen) <= 1 {
+                e.last_visible = now;
+            }
+            if now - e.loaded < COVER_SWAP {
+                continue;
+            }
             if let Some(id) = e.before.take() {
                 e.born = f64::NEG_INFINITY;
                 ctx.remove_image(id)
@@ -1917,7 +1935,7 @@ impl Art {
                 .images
                 .iter()
                 .filter(|(_, e)| {
-                    (full || e.old)
+                    (full || e.old || (self.bytes > WARM_ART_BUDGET && now - e.last_visible >= ART_GRACE))
                         && ctx.frame.saturating_sub(e.seen) > 1
                         && Some(e.blur) != self.wall
                         && Some(e.blur) != self.previous
@@ -1961,6 +1979,14 @@ impl Art {
             Err(gone) => {
                 self.full.remove(&u);
                 self.failed.retain(|_, (t, gone)| *gone || ctx.time - *t <= 60.);
+                if self.failed.len() >= MAX_ART_FAILURES {
+                    let oldest = self.failed.iter()
+                        .min_by(|(_, (a, _)), (_, (b, _))| a.total_cmp(b))
+                        .map(|(key, _)| key.clone());
+                    if let Some(oldest) = oldest {
+                        self.failed.remove(&oldest);
+                    }
+                }
                 self.failed.insert(u, (ctx.time, gone));
                 return ctx.request_repaint();
             }
@@ -2008,6 +2034,7 @@ impl Art {
                 born,
                 loaded: ctx.time,
                 seen: ctx.frame,
+                last_visible: ctx.time,
                 aspect: w as f32 / h as f32,
                 light,
                 old: false,
@@ -2680,6 +2707,46 @@ mod tests {
         assert!(art.settled());
         art.forget("other");
         assert!(art.idle() && art.stale.is_empty() && !art.full.contains("other"));
+    }
+
+    #[test]
+    fn cold_covers_leave_after_the_grace_period() {
+        let (mut ctx, mut art) = (Context::new(), Art::default());
+        for key in ["cold", "shown"] {
+            art.insert(&mut ctx, key.into(), Ok(pixels()));
+        }
+        art.images.get_mut("cold").unwrap().bytes += WARM_ART_BUDGET;
+        art.bytes += WARM_ART_BUDGET;
+        ctx.frame += 3;
+        ctx.time += ART_GRACE - 1.;
+        art.trim(&mut ctx);
+        assert!(art.images.contains_key("cold"));
+        ctx.time += 2.;
+        art.images.get_mut("shown").unwrap().seen = ctx.frame - 1;
+        art.trim(&mut ctx);
+        assert_eq!(art.images.len(), 1);
+        assert_eq!(art.bytes, art.images["shown"].bytes);
+    }
+
+    #[tokio::test]
+    async fn saturated_queue_does_not_remember_unrequested_full_covers() {
+        let jobs = Jobs {
+            api: ApiClient::new(""), user: String::new(), tx: mpsc::channel().0,
+            limit: Arc::new(tokio::sync::Semaphore::new(0)),
+            tracks: Default::default(), show_sort: Default::default(),
+        };
+        let (mut ctx, mut art) = (Context::new(), Art::default());
+        for i in 0..MAX_PENDING_ART {
+            assert!(art.reserve(&i.to_string(), ctx.time, false));
+        }
+        art.picture(&ctx, &jobs, &album(), 700., ArtworkQuality::Default);
+        assert!(art.full.is_empty());
+        for i in 0..2 * MAX_ART_FAILURES {
+            ctx.time += 1.;
+            art.insert(&mut ctx, format!("missing-{i}"), Err(true));
+        }
+        assert_eq!(art.failed.len(), MAX_ART_FAILURES);
+        assert!(!art.failed.contains_key("missing-0"));
     }
 
     #[test]

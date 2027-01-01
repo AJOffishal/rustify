@@ -1,6 +1,6 @@
 # Themes
 
-You retain rights in original themes and CSS you create. Existing MIT and third-party rights remain in effect. Under the [Rustify Public Source and Binary License v1.0](../docs/licensing-v1/LICENSE.md), you may share independently written compatible themes without including proprietary material. For work that requires additional permission, see [Licensing and permissions](../README.md#licensing-and-permissions).
+You retain your rights in original themes and CSS you create. Identify authors and licenses when including assets or other work. See the [contribution terms](../CONTRIBUTING.md).
 
 | | What it is | Who gets it |
 | --- | --- | --- |

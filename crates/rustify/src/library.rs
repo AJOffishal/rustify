@@ -1526,6 +1526,7 @@ impl Desk {
                     self.pages.retain(|r, _| matches!(r, Route::Profile | Route::Library(_)));
                     self.loading.clear();
                     self.v.liked_sync = LikedSync::default();
+                    self.v.shared_sync = SharedSync::default();
                     self.errors.clear();
                     self.reload(Route::library());
                     ui.ctx.request_repaint();
@@ -2075,8 +2076,15 @@ impl Desk {
             }
             #[cfg(windows)]
             crate::setup::portable_action(ui, &mut self.setup_child);
+            if action(ui, tr("View license"), Icon::InfoMark, false) {
+                if let Err(e) = std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe).arg("--license").spawn()
+                }) {
+                    ui.ctx.toast(Some(Icon::Warning), &e.to_string());
+                }
+            }
             ui.hyperlink(
-                tr("View license"),
+                "CC BY-NC-SA 4.0",
                 "https://creativecommons.org/licenses/by-nc-sa/4.0/",
             );
             ui.hyperlink(
@@ -2486,6 +2494,7 @@ pub fn setting_row(ui: &mut Ui, label: &str, size: f32) -> Rect {
 pub fn toggle_in(ui: &mut Ui, a: Rect, label: &str, mut on: bool) -> bool {
     let r = ui.in_rect(label, sub(a, 0., 3., 52., 32.), |ui| ui.add(Toggle::new(&mut on).scale(0.86).tint(accent_color())));
     ui.ctx.access_label(r.id, label);
+    winter::button_snow(ui, &r);
     r.changed()
 }
 /// A slider in that place, with its number and, where that was `changed` before, a way back. Returns the
@@ -2493,10 +2502,12 @@ pub fn toggle_in(ui: &mut Ui, a: Rect, label: &str, mut on: bool) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn slider_in(ui: &mut Ui, b: Rect, key: &'static str, label: &str, now: f32, range: std::ops::RangeInclusive<f32>, unit: &str, changed: bool) -> (Option<Option<f32>>, bool) {
     let mut value = now;
+    let (lo, hi) = (*range.start(), *range.end());
     let r = ui.in_rect(key, sub(b, 0., 1., b.width() - 78., 32.), |ui| {
         ui.add(Slider::new(&mut value, range).step(1.).scale(0.59).width(ui.available_width()).tint(accent_color()).track_color(Color::white(0.18)))
     });
     ui.ctx.access_label(r.id, label);
+    winter::rail(ui, &r, (value-lo)/(hi-lo).max(f32::EPSILON), true, 0.59);
     right(ui, sub(b, b.width() - 78., 0., 48., 34.), &format!("{value:.0}{unit}"), 13., Weight::Medium, MUTED);
     if changed && icon(ui, (key, "reset"), sub(b, b.width() - 28., 3., 28., 28.), Icon::Undo, tr("Reset"), false) {
         return (Some(None), true);

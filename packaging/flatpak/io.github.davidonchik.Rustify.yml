@@ -37,11 +37,11 @@ modules:
       - install -Dm644 docs/licensing-v1/LICENSES/Onest-OFL.txt /app/share/licenses/io.github.davidonchik.Rustify/Onest-OFL.txt
       - install -Dm644 docs/licensing-v1/LICENSE.md /app/share/licenses/io.github.davidonchik.Rustify/RUSTIFY-LICENSE.md
       - install -Dm644 docs/licensing-v1/THIRD-PARTY-NOTICES.md /app/share/licenses/io.github.davidonchik.Rustify/THIRD-PARTY-NOTICES.md
+      - cp docs/licensing-v1/BUILD.txt docs/licensing-v1/LICENSE.md docs/licensing-v1/scope.json /app/share/licenses/io.github.davidonchik.Rustify/
       - cp -a docs/licensing-v1/LICENSES /app/share/licenses/io.github.davidonchik.Rustify/
     sources:
-      - type: git
-        url: https://github.com/Davidonchik/rustify.git
-        tag: v0.2.3
+      - type: dir
+        path: ../..
       - cargo-sources.json
       - type: file
         path: io.github.davidonchik.Rustify.desktop
