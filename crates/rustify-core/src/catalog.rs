@@ -2982,8 +2982,8 @@ fn parse_added_at(item: &Value) -> String {
         .to_string()
 }
 
-/// Appends tracks/uids from one `fetchPlaylist` page. Returns the raw item count
-/// (including non-track episodes) used to advance the offset.
+/// Appends tracks, episodes and their uids from one `fetchPlaylist` page. Returns the raw item
+/// count (including what is gone or not to be played here) used to advance the offset.
 pub fn parse_graphql_playlist_page(pl: &Value, page: &mut PlaylistPage) -> usize {
     let items = pl
         .pointer("/content/items")
@@ -2994,7 +2994,8 @@ pub fn parse_graphql_playlist_page(pl: &Value, page: &mut PlaylistPage) -> usize
         let Some(data) = it.pointer("/itemV2/data") else {
             continue;
         };
-        if data.get("__typename").and_then(|t| t.as_str()) != Some("Track") {
+        let episode = crate::podcast::parse_episode_data(data);
+        if episode.is_none() && data.get("__typename").and_then(|t| t.as_str()) != Some("Track") {
             continue;
         }
         let fallback = data
@@ -3002,7 +3003,7 @@ pub fn parse_graphql_playlist_page(pl: &Value, page: &mut PlaylistPage) -> usize
             .and_then(|u| u.as_str())
             .or_else(|| it.pointer("/itemV2/data/uri").and_then(|u| u.as_str()))
             .unwrap_or("");
-        let mut track = parse_track(data, fallback);
+        let mut track = episode.map_or_else(|| parse_track(data, fallback), |e| e.as_track());
         track.added_at = parse_added_at(it);
         if track.art.sources.is_empty() && !page.art.sources.is_empty() {
             // keep empty so the loader can fall back to the first track's art
@@ -5076,24 +5077,59 @@ mod tests {
         assert_eq!(page.art.sources.len(), 1);
         let raw = parse_graphql_playlist_page(pl, &mut page);
         assert_eq!(raw, 3);
-        // Episode entries are skipped; track uids stay aligned with tracks.
-        assert_eq!(page.tracks.len(), 2);
-        assert_eq!(page.uids, vec!["uid-a", "uid-b"]);
+        assert_eq!(page.tracks.len(), 3);
+        assert_eq!(page.uids, vec!["uid-a", "uid-ep", "uid-b"]);
         assert_eq!(page.tracks[0].uri, "spotify:track:a");
         assert_eq!(page.tracks[0].duration_ms, 1000);
         assert_eq!(page.tracks[0].added_at, "2026-01-02T03:04:05Z");
         assert_eq!(page.members.len(), 2);
         assert_eq!((page.members[1].name.as_str(), page.members[1].username.as_str()), ("Anna", "anna"));
-        assert_eq!(page.added_by.len(), 2);
+        assert_eq!(page.added_by.len(), 3);
         assert_eq!((page.added_by[0].name.as_str(), page.added_by[0].username.as_str()), ("Anna", "anna"));
         assert!(page.added_by[1].name.is_empty());
         normalize_playlist_owner(&mut page, Some("ANNA"));
         assert_eq!(page.members[1].name, "You");
         assert_eq!(page.added_by[0].name, "You");
         assert!(page.tracks[0].explicit);
-        assert_eq!(page.tracks[1].duration_ms, 2000);
-        assert!(page.tracks[1].added_at.is_empty());
-        assert!(!page.tracks[1].playable);
+        assert_eq!(page.tracks[2].duration_ms, 2000);
+        assert!(page.tracks[2].added_at.is_empty());
+        assert!(!page.tracks[2].playable);
+    }
+
+    #[test]
+    fn a_playlist_keeps_its_episodes_in_their_place() {
+        let row = |n: u32, by: &str, data: Value| json!({
+            "uid": format!("u{n}"), "addedAt": {"isoString": format!("2026-01-0{n}T03:04:05Z")},
+            "addedBy": {"data": {"username": by, "name": by}}, "itemV2": {"data": data}
+        });
+        let song = |id: &str| json!({
+            "__typename": "Track", "uri": format!("spotify:track:{id}"), "name": id, "trackDuration": {"totalMilliseconds": 1000}
+        });
+        let episode = json!({
+            "__typename": "Episode", "uri": "spotify:episode:e", "name": "Part one",
+            "episodeDuration": {"totalMilliseconds": 3_600_000},
+            "coverArt": {"sources": [{"url": "https://img/e", "width": 300, "height": 300}]},
+            "podcastV2": {"data": {"__typename": "Podcast", "uri": "spotify:show:s", "name": "The show"}}
+        });
+        let pl = json!({"content": {"totalCount": 6, "items": [
+            row(1, "anna", song("a")),
+            row(2, "ben", episode),
+            row(3, "anna", json!({"__typename": "RestrictedContent"})),
+            row(4, "anna", json!({"__typename": "NotFound"})),
+            row(5, "anna", json!({"__typename": "LocalTrack", "uri": "spotify:local:x:y:z:60", "name": "A file elsewhere"})),
+            row(6, "ben", song("b"))
+        ]}});
+        let mut page = PlaylistPage::default();
+        assert_eq!(parse_graphql_playlist_page(&pl, &mut page), 6);
+        let uris: Vec<_> = page.tracks.iter().map(|t| t.uri.as_str()).collect();
+        assert_eq!(uris, ["spotify:track:a", "spotify:episode:e", "spotify:track:b"]);
+        assert_eq!(page.uids, ["u1", "u2", "u6"]);
+        assert_eq!(page.added_by.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["anna", "ben", "ben"]);
+        let e = &page.tracks[1];
+        assert_eq!((e.title.as_str(), e.artist_names.as_str()), ("Part one", "The show"));
+        assert_eq!(e.album.as_ref().map(|a| a.uri.as_str()), Some("spotify:show:s"));
+        assert_eq!((e.duration_ms, e.added_at.as_str()), (3_600_000, "2026-01-02T03:04:05Z"));
+        assert!(e.playable && e.art.sources.len() == 1);
     }
 
     #[test]
