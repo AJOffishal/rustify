@@ -37,7 +37,7 @@ The Windows files are not signed, so SmartScreen may warn about an unknown publi
 
 | Platform | Files | Built |
 | --- | --- | --- |
-| Windows x64 | `Rustify-0.2.4-windows-x86_64-Setup.exe` (installer) or `Rustify-0.2.4-windows-x86_64.exe` (portable) | January 1, 2027, on the PC of the fork’s owner |
+| Windows x64 | `Rustify-0.2.4-windows-x86_64-Setup.exe` (installer) or `Rustify-0.2.4-windows-x86_64.exe` (portable) | January 2, 2027, on the PC of the fork’s owner |
 | macOS 12+ (Apple Silicon and Intel) | `Rustify-0.2.4-macos-universal.dmg` or `.zip` | December 30, 2026, by GitHub |
 | Linux x86_64 (glibc 2.39+) | `.deb`, `.rpm`, Arch `.pkg.tar.zst`, AppImage, `.tar.gz`, or the standalone binary | December 30, 2026, by GitHub |
 
