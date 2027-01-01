@@ -23,6 +23,6 @@ Changes since [v0.2.3](https://github.com/Davidonchik/rustify/releases/tag/v0.2.
 
 ## Licensing and installation
 
-Rustify uses [MIT for the base and the Rustify Public Source and Binary License v1.0 for contributions in Schedule A.1](https://github.com/Davidonchik/rustify/blob/v0.2.4/LICENSE). Personal noncommercial builds and use are permitted. Redistribution of covered code or binaries containing it requires authorization. Bundled resources, fonts and other components retain their own licenses, including noncommercial terms for certain resources. See THIRD-PARTY-NOTICES.md in the release. Save the documents via Settings → View license or print them with `rustify-cli --license`.
+Rustify uses [MIT for the base and the Rustify Public Source and Binary License v1.0 for contributions in Schedule A.1](https://github.com/Davidonchik/rustify/blob/v0.2.4/LICENSE). Personal noncommercial builds and use are permitted. Redistribution of covered code or binaries containing it requires authorization. Bundled resources, fonts and other components retain their own terms and notices. See THIRD-PARTY-NOTICES.md in the release. Save the documents via Settings → View license or print them with `rustify-cli --license`.
 
 For a published build, verify the filenames and SHA-256 digests against [RUSTIFY-RELEASE.json](https://github.com/Davidonchik/rustify/releases/download/v0.2.4/RUSTIFY-RELEASE.json). That record is available only upon publication. Local test builds and CI artifacts are unofficial.

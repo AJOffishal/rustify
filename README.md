@@ -347,7 +347,7 @@ Windows releases can be signed only under an approved plan for the included comp
 
 The Rustify base and ordinary fixes are under [MIT](LICENSE). Keep the copyright and permission notices. The [Rustify Public Source and Binary License v1.0](docs/licensing-v1/LICENSE.md) covers the original contributions listed in Schedule A.1, currently in `crates/rustify/src/winter.rs` and `crates/rustify/src/winter/snow.rs` only. Personal noncommercial builds and use are permitted. Porting these modules or distributing copies, including builds containing them, requires written permission unless independently authorized. See [licensing history](docs/LICENSING.md).
 
-Distributed builds include separate components such as SpotiRip-Lossless resources under CC BY-NC-SA 4.0, Onest-based fonts under SIL OFL 1.1, Symphonia components under MPL 2.0, IPADIC and Unihan data. Check the [component licenses](docs/licensing-v1/THIRD-PARTY-NOTICES.md), including noncommercial restrictions, before redistributing builds.
+Distributed builds include separate components such as PlayPlay resources derived from the Spotify 1.3.14.3042 Windows client, Onest-based fonts under SIL OFL 1.1, Symphonia components under MPL 2.0, IPADIC and Unihan data. Check the [component licenses](docs/licensing-v1/THIRD-PARTY-NOTICES.md) before redistributing builds.
 
 Rustify is an independent, unofficial client. Spotify does not develop or sponsor this project. The MIT grant gives no rights to Spotify services, trademarks or content.
 

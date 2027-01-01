@@ -42,7 +42,7 @@ The table summarizes this license. Sections 1–13 and Schedule A govern. Sectio
 
 **2.1.** This Agreement does not revoke or narrow permissions granted under the MIT License or any other license. You may continue to use Rustify code previously released under MIT, including to create and distribute your own versions, subject to the applicable license terms. Rights in later original additions are determined separately.
 
-**2.2.** Third-party libraries, assets, fonts, themes and other components retain their own terms, as do modifications to the extent covered by those terms. The relevant separate licenses take precedence for those materials, including MIT, Apache-2.0, MPL-2.0 and CC BY-NC-SA 4.0 where applicable to components in the Release. An omission from the notices does not deprive a recipient of existing rights.
+**2.2.** Third-party libraries, assets, fonts, themes and other components retain their own terms, as do modifications to the extent covered by those terms. The relevant separate licenses take precedence for those materials, including MIT, Apache-2.0 and MPL-2.0 where applicable to components in the Release. An omission from the notices does not deprive a recipient of existing rights.
 
 **2.3.** Nothing in this Agreement prevents you from obtaining, studying, modifying, extracting or distributing separately licensed components to the extent permitted by their licenses. The Release notices explain how to obtain source code that those licenses require the distributor to provide. You need not accept this Agreement to obtain that source code.
 

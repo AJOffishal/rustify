@@ -66,10 +66,9 @@ MIT for base code, Rustify Public Source and Binary License v1.0 for Schedule A.
 Bundled resources have separate terms.
 
 Third-party notices:
-The compiled binary embeds PlayPlay clean-room resources derived from
-SpotiRip-Lossless (https://github.com/mcbabel/SpotiRip-Lossless), licensed
-CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/).
-See PLAYPLAY_NOTICE.md.
+The compiled binary embeds PlayPlay resources derived locally from the
+Windows Spotify 1.3.14.3042 client. No SpotiRip code or data is used, and
+no Spotify license is asserted. See PLAYPLAY_NOTICE.md.
 
 The Rustify Sans typefaces are modified versions of Onest
 (Copyright 2021 The Onest Project Authors), licensed under the
@@ -112,7 +111,7 @@ Name: rustify
 Version: ${RPM_VERSION}
 Release: ${RPM_RELEASE}
 Summary: Independent Spotify client with Liquid Glass UI
-License: LicenseRef-Rustify-1.0 AND MIT AND CC-BY-NC-SA-4.0 AND OFL-1.1 AND MPL-2.0
+License: LicenseRef-Rustify-1.0 AND MIT AND OFL-1.1 AND MPL-2.0
 BuildArch: x86_64
 Source0: rustify-${VERSION}.tar.gz
 Requires: glibc >= ${GLIBC_MIN}, alsa-lib, openssl-libs, libgcc, zstd, zlib, libxkbcommon, libX11, wayland-client, vulkan-loader
@@ -245,7 +244,6 @@ arch = x86_64
 license = LicenseRef-Rustify-1.0
 license = MPL-2.0
 license = MIT
-license = CC-BY-NC-SA-4.0
 license = OFL-1.1
 depend = glibc>=${GLIBC_MIN}
 depend = alsa-lib

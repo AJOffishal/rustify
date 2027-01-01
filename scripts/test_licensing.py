@@ -23,6 +23,11 @@ class LicensingTests(unittest.TestCase):
             self.scope["changes"].append(dict(status="covered", path=path, blob=self.changes[path],
                                                 description="test only", holder="fixture"))
 
+    def test_playplay_notice_replaces_spotirip(self):
+        names = lic.documents()
+        self.assertIn("LICENSES/PlayPlay-NOTICE.md", names)
+        self.assertFalse(any(name.startswith("LICENSES/SpotiRip-") for name in names))
+
     def test_package_versions_match(self):
         lic.check_versions()
         with patch.object(lic, "VERSION", "0.0.0-invalid"):

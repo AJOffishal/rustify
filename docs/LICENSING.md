@@ -8,7 +8,7 @@ The Rustify base and ordinary fixes use [MIT](../LICENSE). The maintainer makes 
 
 ## Distribution review
 
-- Read the [component register](licensing-v1/THIRD-PARTY-NOTICES.md). In particular, check the noncommercial and share-alike terms of SpotiRip materials, the origin of reconstructed data, images and embedded assets, font notices, and the actual dependencies on each target. Do not treat the whole executable as MIT.
+- Read the [component register](licensing-v1/THIRD-PARTY-NOTICES.md). In particular, check the origin and notices for the PlayPlay resources derived from the Windows Spotify 1.3.14.3042 client, images and embedded assets, font notices, and the actual dependencies on each target. Do not treat the whole executable as MIT.
 - Keep the modified Symphonia decoder and its notices available at the exact source commit listed in each published RUSTIFY-RELEASE.json. Verify that recipients can obtain those sources. Retain the MIT notice and all applicable third-party notices when redistributing.
 - Compare incoming changes with earlier branches, PRs and releases. Keep third-party rights intact and get clarification or remove code where distribution rights cannot be established. A Git author name or matching line alone does not establish permission.
 - To add a protected contribution, verify authorship and earlier grants first. Update Schedule A.1, the root guide, both README files, the source headers and COVERED_PATHS together. Keep the same Rustify license for all listed contributions. A new file or feature is never covered automatically.

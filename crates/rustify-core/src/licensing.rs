@@ -23,8 +23,6 @@ pub const DOCUMENTS: &[(&str, &str)] = &[
     document!("LICENSES/Onest-OFL.txt"),
     document!("LICENSES/rust-glass-MIT.txt"),
     document!("LICENSES/rust-glass-Apache-2.0.txt"),
-    document!("LICENSES/SpotiRip-LICENSE.txt"),
-    document!("LICENSES/SpotiRip-NOTICE.txt"),
     document!("LICENSES/PlayPlay-NOTICE.md"),
     document!("LICENSES/Readings-NOTICE.md"),
     document!("LICENSES/Rust-guidelines-MIT.txt"),
