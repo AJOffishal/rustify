@@ -3,7 +3,7 @@
   "reviewed": true,
   "version": "0.2.4",
   "reviewer": "Davidonchik",
-  "component_review": "Source-delta review for 0.2.4 after the PlayPlay replacement. Old SpotiRip-derived PlayPlay runtime, data and notices are removed; the replacement uses the Windows Spotify 1.3.14.3042 protocol with locally produced snapshot/tables, a clean optimized block transform and a reusable bounded interpreter pool. Live Ogg/FLAC, range/seek and streaming paths were verified. PlayPlay resources are marked separate with no Spotify license or commercial permission asserted; earlier MIT and Schedule A.1 classifications are preserved.",
+  "component_review": "Source-delta review for 0.2.4 after the PlayPlay replacement. The new PlayPlay engine source in winvm.rs, block.rs and mod.rs is original work covered by the Rustify Public Source and Binary License v1.0 under Schedule A.1; earlier MIT material inside block.rs/mod.rs and other MIT files remain MIT, and the Spotify-derived snapshot/tables remain separate with no Spotify license or commercial permission asserted. Live Ogg/FLAC, range/seek and streaming paths were verified; SpotiRip-derived files and notices were removed.",
   "changes": [
     {
       "path": ".gitattributes",
@@ -63,9 +63,9 @@
     },
     {
       "path": "LICENSE",
-      "blob": "3127f92f16b47d20c720a5bc278740cdfa24b2fc",
+      "blob": "c237d3141941eb552c253ea0b92b41a3ed1eb062",
       "status": "mit",
-      "description": "Component scope summary, existing MIT notice excluded. MIT for original project changes under the maintainer’s instructions. Existing licenses, third-party and quoted material excluded. New-side hunk starts 1.",
+      "description": "Root licensing guide updated to list the new PlayPlay engine files in Schedule A.1. MIT for original project documentation under the maintainer’s instructions.",
       "holder": "Rustify contributors"
     },
     {
@@ -84,23 +84,23 @@
     },
     {
       "path": "README.md",
-      "blob": "712bed58025fb2d83f083c9e0ef6fc873a7e9624",
+      "blob": "5b5896d5310cec5ea3f91fb4ab824d67b93d8c4b",
       "status": "mit",
-      "description": "Licensing and PlayPlay provenance text updated to remove SpotiRip references. MIT for original project changes under the maintainer’s instructions; earlier rights and third-party terms remain intact.",
+      "description": "Licensing section updated to list the PlayPlay engine source under Schedule A.1 and the snapshot/tables as separate resources. MIT for original project changes under the maintainer’s instructions.",
       "holder": "Rustify contributors"
     },
     {
       "path": "README_RU.md",
-      "blob": "8de2207897e498ba262f1e2a801ae3cf7ce94eab",
+      "blob": "7e708360f681a6b8082c96e74938853dc6bb8607",
       "status": "mit",
-      "description": "Russian licensing and PlayPlay provenance text updated to remove SpotiRip references. MIT for original project changes under the maintainer’s instructions; earlier rights and third-party terms remain intact.",
+      "description": "Russian licensing section updated to list the PlayPlay engine source under Schedule A.1 and the snapshot/tables as separate resources. MIT for original project changes under the maintainer’s instructions.",
       "holder": "Rustify contributors"
     },
     {
       "path": "RELEASE_NOTES.md",
-      "blob": "a28fd3f1b68397ff8ab5d90a80bc64555e1b2039",
+      "blob": "33de61fa7b8315bec200b3497b4706f7e3b9fe97",
       "status": "mit",
-      "description": "0.2.4 release notes updated with the new PlayPlay engine, decryption speedups and local PlayPlay resource notice. MIT for original project documentation under the maintainer’s instructions.",
+      "description": "0.2.4 notes updated with the new PlayPlay engine, decryption speedups and its license scope. MIT for original project documentation under the maintainer’s instructions.",
       "holder": "Rustify contributors"
     },
     {
@@ -189,10 +189,10 @@
     },
     {
       "path": "crates/rustify-core/src/playplay/block.rs",
-      "blob": "4b3311a41751f933308919668b5943f2afc9b023",
-      "status": "separate",
-      "description": "Clean Rust implementation of the Windows PlayPlay block transform using tables extracted from Spotify 1.3.14.3042, with cached round keys and unrolled rounds. Part of the PlayPlay resources; no Spotify license is asserted.",
-      "holder": ""
+      "blob": "6124e55f2acf8e063bc889b8b62cde26e0eba3f8",
+      "status": "covered",
+      "description": "New Windows PlayPlay block transform, cached round keys and state advance; original contribution identified in Schedule A.1, excluding earlier MIT material and Spotify-derived tables.",
+      "holder": "Davidonchik"
     },
     {
       "path": "crates/rustify-core/src/playplay/cipher.rs",
@@ -203,9 +203,9 @@
     },
     {
       "path": "crates/rustify-core/src/playplay/data/NOTICE.md",
-      "blob": "a0f38c9ca6e46fd82761094058a092d714ff4155",
+      "blob": "44d42490ce3c906908c1ef573030aa02ec0a3f79",
       "status": "separate",
-      "description": "Notice describing the Windows-derived PlayPlay snapshot, extracted tables and provenance; states that no SpotiRip code or data is used.",
+      "description": "PlayPlay notice updated: original winvm.rs/block.rs/mod.rs source is under the Rustify license; Spotify-derived snapshot/tables remain separate with no Spotify license asserted.",
       "holder": ""
     },
     {
@@ -252,10 +252,10 @@
     },
     {
       "path": "crates/rustify-core/src/playplay/mod.rs",
-      "blob": "af91d1d7779304f95c3329efce490024b1964546",
-      "status": "separate",
-      "description": "PlayPlay engine using the Windows 1.3.14.3042 protocol and local snapshot interpreter, with cached round keys, aligned-chunk fast path, reseed handling and block-index bounds. No Spotify license is asserted.",
-      "holder": ""
+      "blob": "1e4417487c9d23777e6171e54635b68bae3f17ea",
+      "status": "covered",
+      "description": "New Windows PlayPlay engine integration, protocol handling, seek/reseed bookkeeping and stream decryption; original contribution identified in Schedule A.1, excluding earlier MIT material and Spotify-derived data.",
+      "holder": "Davidonchik"
     },
     {
       "path": "crates/rustify-core/src/playplay/nested.rs",
@@ -280,10 +280,10 @@
     },
     {
       "path": "crates/rustify-core/src/playplay/winvm.rs",
-      "blob": "619e41c05ce6dc28a213b5fcbfd22168d7884977",
-      "status": "separate",
-      "description": "Interpreter for the locally lifted Windows Spotify 1.3.14.3042 derive/init/seek/reseed snapshot, with a reusable VM pool, streaming snapshot loader and bounded parser/stub handling. Original implementation; no Spotify license is asserted.",
-      "holder": ""
+      "blob": "d4c72eb23dbc3eb988c9b2fd1420ca4addc8b029",
+      "status": "covered",
+      "description": "Windows PlayPlay lifted-routine interpreter, reusable VM pool, streaming snapshot loader and bounds checks; original contribution identified in Schedule A.1.",
+      "holder": "Davidonchik"
     },
     {
       "path": "crates/rustify-core/src/spclient.rs",
@@ -784,9 +784,9 @@
     },
     {
       "path": "docs/LICENSING.md",
-      "blob": "8c38c2c988b4ed000fb42cdcad3822a9406cfd53",
+      "blob": "85e4cc6499ed16cc765db865ab8071fbb5b6d68c",
       "status": "mit",
-      "description": "Distribution-review guidance updated for the Windows-derived PlayPlay resources and removal of SpotiRip. MIT for original project documentation under the maintainer’s instructions.",
+      "description": "Licensing guide updated to list the new PlayPlay engine source in Schedule A.1 and the snapshot/tables as separate resources. MIT for original project documentation under the maintainer’s instructions.",
       "holder": "Rustify contributors"
     },
     {
@@ -798,9 +798,9 @@
     },
     {
       "path": "docs/licensing-v1/LICENSE.md",
-      "blob": "1cdcc8096803fb1ebdb612eb6af39faa076f8e7f",
+      "blob": "c3e789e0d15fdfba01a84e19ce9791e423fd9916",
       "status": "mit",
-      "description": "Removed the obsolete CC BY-NC-SA example from the license scope text. MIT for original project documentation under the maintainer’s instructions.",
+      "description": "Schedule A.1 extended with the new PlayPlay engine source paths, excluding earlier MIT material and Spotify-derived data and tables. MIT for original project documentation under the maintainer’s instructions.",
       "holder": "Rustify contributors"
     },
     {
@@ -812,9 +812,9 @@
     },
     {
       "path": "docs/licensing-v1/LICENSES/PlayPlay-NOTICE.md",
-      "blob": "a0f38c9ca6e46fd82761094058a092d714ff4155",
+      "blob": "44d42490ce3c906908c1ef573030aa02ec0a3f79",
       "status": "separate",
-      "description": "Bundled notice describing the Windows-derived PlayPlay snapshot, extracted tables and provenance; no SpotiRip code or data is used.",
+      "description": "PlayPlay notice updated: original winvm.rs/block.rs/mod.rs source is under the Rustify license; Spotify-derived snapshot/tables remain separate with no Spotify license asserted.",
       "holder": ""
     },
     {
@@ -833,9 +833,9 @@
     },
     {
       "path": "docs/licensing-v1/THIRD-PARTY-NOTICES.md",
-      "blob": "0e515531b528c5925b8f2c81daa676ffed2f8030",
+      "blob": "1c7a559f0e1fc265fe16aa6867e46251af6ee58a",
       "status": "mit",
-      "description": "Component register updated to describe Windows-derived PlayPlay resources and remove the SpotiRip row. MIT for original project documentation under the maintainer’s instructions.",
+      "description": "PlayPlay component row updated: original engine source is covered by the Rustify license; Spotify-derived snapshot and tables remain separate. MIT for original project documentation under the maintainer’s instructions.",
       "holder": "Rustify contributors"
     },
     {
@@ -910,9 +910,9 @@
     },
     {
       "path": "scripts/licensing.py",
-      "blob": "165a48e886a5e9bb487ff60f3e1bdfe85263ef82",
+      "blob": "7afc3436e6f11308eed0ba9d9b9fc541a254c3cc",
       "status": "mit",
-      "description": "Removed the obsolete CC-BY-NC-SA AppStream requirement; added checks for the PlayPlay notice, absence of SpotiRip notices, notice hashes and matching notice copies. MIT for original project changes under the maintainer’s instructions.",
+      "description": "Covered paths now include the PlayPlay engine source; PlayPlay notice hashes and notice copies remain checked. MIT for original project changes under the maintainer’s instructions.",
       "holder": "Rustify contributors"
     },
     {
