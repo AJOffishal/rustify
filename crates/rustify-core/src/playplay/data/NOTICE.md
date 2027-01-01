@@ -1,7 +1,12 @@
 # PlayPlay resources
 
-The PlayPlay engine in `crates/rustify-core/src/playplay` uses resources
-produced locally for interoperability with the user's own Spotify account:
+The PlayPlay engine source in `crates/rustify-core/src/playplay` is an original
+Rustify contribution. `winvm.rs`, `block.rs` and `mod.rs` are licensed under
+the Rustify Public Source and Binary License v1.0 as identified in Schedule
+A.1 of `docs/licensing-v1/LICENSE.md`.
+
+The engine uses resources produced locally for interoperability with the
+user's own Spotify account:
 
 - `data/win_playplay.bin` is a compressed snapshot of the key derive/init,
   seek and reseed routines and the static data pages they read, lifted from a
@@ -13,8 +18,9 @@ produced locally for interoperability with the user's own Spotify account:
 No SpotiRip-Lossless code, data or notices are used. The snapshot and tables
 contain material from the Spotify client; rights in that material remain with
 its respective owners, and no Spotify license or commercial permission is
-asserted. These resources are separate from the MIT-licensed Rustify code and
-the Rustify Public Source and Binary License v1.0.
+asserted. The snapshot and tables are separate from the MIT grant and the
+Rustify Public Source and Binary License v1.0 and are not licensed under those
+terms.
 
 SHA-256 digests of the bundled resources:
 

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026-2027 Davidonchik
+// SPDX-License-Identifier: LicenseRef-Rustify-1.0
+// See Schedule A.1 in docs/licensing-v1/LICENSE.md.
 //! Windows PlayPlay fast block transform (clean-room Rust implementation).
 //!
 //! Implements the 13-round T-table cipher and countdown/state mutation of the

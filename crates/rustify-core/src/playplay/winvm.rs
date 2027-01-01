@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026-2027 Davidonchik
+// SPDX-License-Identifier: LicenseRef-Rustify-1.0
+// See Schedule A.1 in docs/licensing-v1/LICENSE.md.
 //! Self-contained execution of the selected Windows Spotify PlayPlay routines.
 //!
 //! The snapshot in `data/win_playplay.bin` is lifted from the locally installed

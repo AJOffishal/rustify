@@ -17,7 +17,13 @@ REPO = "https://github.com/Davidonchik/rustify"
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
 TAG = "v" + VERSION
 EDITION = "MIT AND LicenseRef-Rustify-1.0"
-COVERED_PATHS = frozenset({"crates/rustify/src/winter.rs", "crates/rustify/src/winter/snow.rs"})
+COVERED_PATHS = frozenset({
+    "crates/rustify-core/src/playplay/block.rs",
+    "crates/rustify-core/src/playplay/mod.rs",
+    "crates/rustify-core/src/playplay/winvm.rs",
+    "crates/rustify/src/winter.rs",
+    "crates/rustify/src/winter/snow.rs",
+})
 LICENSE_ID = "LicenseRef-Rustify-1.0"
 
 

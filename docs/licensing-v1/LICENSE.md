@@ -217,10 +217,13 @@ Similarity alone does not establish copying. Routine API calls, imports, constru
 
 ### A.1. Covered Source and assets
 
-Only the contributions listed below are covered in this revision. The Licensor is Davidonchik for the original portions the Licensor owns. The entries cover those portions in source and compiled form, including their original animation artwork. Existing MIT code, independently licensed material, third-party contributions without authority, ideas, functionality and independent implementations are excluded.
+Only the contributions listed below are covered in this revision. The Licensor is Davidonchik for the original portions the Licensor owns. The entries cover those portions in source and compiled form, including their original source, tests, text and artwork. Existing MIT code, independently licensed material, third-party contributions without authority, Spotify-derived data and tables, ideas, functionality and independent implementations are excluded.
 
 | Source path | Identified original contribution |
 | --- | --- |
+| `crates/rustify-core/src/playplay/block.rs` | New Windows PlayPlay block transform, cached round keys and state advance; excludes earlier MIT material and Spotify-derived tables |
+| `crates/rustify-core/src/playplay/mod.rs` | New Windows PlayPlay engine integration, protocol handling, seek/reseed bookkeeping and stream decryption; excludes earlier MIT material and Spotify-derived data |
+| `crates/rustify-core/src/playplay/winvm.rs` | Windows PlayPlay lifted-routine interpreter, reusable VM pool, streaming snapshot loader and bounds checks |
 | `crates/rustify/src/winter.rs` | New Year greeting, interaction, star and tree animation, and their Rustify-specific presentation |
 | `crates/rustify/src/winter/snow.rs` | Snow rendering, contact with UI surfaces, accumulation and shedding effects |
 

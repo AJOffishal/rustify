@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026-2027 Davidonchik
+// SPDX-License-Identifier: LicenseRef-Rustify-1.0
+// See Schedule A.1 in docs/licensing-v1/LICENSE.md.
 //! PlayPlay audio decryption engine (license response -> key -> stream cipher).
 //!
 //! PlayPlay v5 token `0213a00644c2185c48cead464fbf6625` identifies the Windows
