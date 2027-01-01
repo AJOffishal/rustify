@@ -358,7 +358,8 @@ pub struct PlaylistMember {
     pub username: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PlaylistPage {
     pub uri: String,
     pub title: String,
@@ -384,6 +385,9 @@ pub struct PlaylistPage {
     pub made_for: String,
     /// Whether everybody can see it, when that is known.
     pub public: Option<bool>,
+    /// From the last visit. The answer of Spotify is still to come.
+    #[serde(skip)]
+    pub recalled: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1756,6 +1760,7 @@ pub fn parse_playlist_page(v: &Value, uri: &str) -> PlaylistPage {
         feed: None,
         made_for: String::new(),
         public: None,
+        recalled: false,
     }
 }
 
@@ -2924,6 +2929,7 @@ fn graphql_playlist_meta(pl: &Value, uri: &str) -> PlaylistPage {
         feed: crate::feed::link(pl),
         made_for: made_for(pl),
         public: is_public(pl),
+        recalled: false,
     }
 }
 
