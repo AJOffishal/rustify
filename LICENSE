@@ -7,9 +7,6 @@ and the exclusions described here.
 Rustify Public Source and Binary License v1.0 (LicenseRef-Rustify-1.0)
 applies only to original contributions identified in Schedule A.1
 and their compiled form. The current entries are:
-  crates/rustify-core/src/playplay/block.rs
-  crates/rustify-core/src/playplay/mod.rs
-  crates/rustify-core/src/playplay/winvm.rs
   crates/rustify/src/winter.rs
   crates/rustify/src/winter/snow.rs
 

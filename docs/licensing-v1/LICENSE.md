@@ -42,7 +42,7 @@ The table summarizes this license. Sections 1–13 and Schedule A govern. Sectio
 
 **2.1.** This Agreement does not revoke or narrow permissions granted under the MIT License or any other license. You may continue to use Rustify code previously released under MIT, including to create and distribute your own versions, subject to the applicable license terms. Rights in later original additions are determined separately.
 
-**2.2.** Third-party libraries, assets, fonts, themes and other components retain their own terms, as do modifications to the extent covered by those terms. The relevant separate licenses take precedence for those materials, including MIT, Apache-2.0 and MPL-2.0 where applicable to components in the Release. An omission from the notices does not deprive a recipient of existing rights.
+**2.2.** Third-party libraries, assets, fonts, themes and other components retain their own terms, as do modifications to the extent covered by those terms. The relevant separate licenses take precedence for those materials, including MIT, Apache-2.0, MPL-2.0 and CC BY-NC-SA 4.0 where applicable to components in the Release. An omission from the notices does not deprive a recipient of existing rights.
 
 **2.3.** Nothing in this Agreement prevents you from obtaining, studying, modifying, extracting or distributing separately licensed components to the extent permitted by their licenses. The Release notices explain how to obtain source code that those licenses require the distributor to provide. You need not accept this Agreement to obtain that source code.
 
@@ -217,13 +217,10 @@ Similarity alone does not establish copying. Routine API calls, imports, constru
 
 ### A.1. Covered Source and assets
 
-Only the contributions listed below are covered in this revision. The Licensor is Davidonchik for the original portions the Licensor owns. The entries cover those portions in source and compiled form, including their original source, tests, text and artwork. Existing MIT code, independently licensed material, third-party contributions without authority, Spotify-derived data and tables, ideas, functionality and independent implementations are excluded.
+Only the contributions listed below are covered in this revision. The Licensor is Davidonchik for the original portions the Licensor owns. The entries cover those portions in source and compiled form, including their original animation artwork. Existing MIT code, independently licensed material, third-party contributions without authority, ideas, functionality and independent implementations are excluded.
 
 | Source path | Identified original contribution |
 | --- | --- |
-| `crates/rustify-core/src/playplay/block.rs` | New Windows PlayPlay block transform, cached round keys and state advance; excludes earlier MIT material and Spotify-derived tables |
-| `crates/rustify-core/src/playplay/mod.rs` | New Windows PlayPlay engine integration, protocol handling, seek/reseed bookkeeping and stream decryption; excludes earlier MIT material and Spotify-derived data |
-| `crates/rustify-core/src/playplay/winvm.rs` | Windows PlayPlay lifted-routine interpreter, reusable VM pool, streaming snapshot loader and bounds checks |
 | `crates/rustify/src/winter.rs` | New Year greeting, interaction, star and tree animation, and their Rustify-specific presentation |
 | `crates/rustify/src/winter/snow.rs` | Snow rendering, contact with UI surfaces, accumulation and shedding effects |
 

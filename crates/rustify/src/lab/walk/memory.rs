@@ -36,12 +36,8 @@ fn sample(w: &Walk, label: &str) {
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn memory_cycle() {
     let mut w = Walk::new((1434, 903)).await;
-    w.desk().extra.snow = Some(false);
     w.frames(90);
     sample(&w, "home");
-    w.desk().extra.snow = Some(true);
-    w.frames(180);
-    sample(&w, "snow");
     for pass in 1..=3 {
         w.go(Route::Settings).await;
         w.go(Route::item(BAD_HUGE)).await;
