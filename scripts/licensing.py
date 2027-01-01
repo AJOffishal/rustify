@@ -17,7 +17,13 @@ REPO = "https://github.com/Davidonchik/rustify"
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
 TAG = "v" + VERSION
 EDITION = "MIT AND LicenseRef-Rustify-1.0"
-COVERED_PATHS = frozenset({"crates/rustify/src/winter.rs", "crates/rustify/src/winter/snow.rs"})
+COVERED_PATHS = frozenset({
+    "crates/rustify-core/src/playplay/block.rs",
+    "crates/rustify-core/src/playplay/mod.rs",
+    "crates/rustify-core/src/playplay/winvm.rs",
+    "crates/rustify/src/winter.rs",
+    "crates/rustify/src/winter/snow.rs",
+})
 LICENSE_ID = "LicenseRef-Rustify-1.0"
 
 
@@ -97,7 +103,18 @@ def check_source():
     require(content(DOC / "LICENSES/Onest-OFL.txt").strip() == git("show", BASE + ":docs/licensing-v1/LICENSES/Onest-OFL.txt"),
             "Onest notice changed")
     rust = content(ROOT / "crates/rustify-core/src/licensing.rs")
-    for name in documents():
+    embedded = documents()
+    require("LICENSES/PlayPlay-NOTICE.md" in embedded and
+            not any(name.startswith("LICENSES/SpotiRip-") for name in embedded),
+            "missing PlayPlay notice or obsolete SpotiRip notice present")
+    playplay_notice = content(DOC / "LICENSES/PlayPlay-NOTICE.md")
+    require(playplay_notice == content(ROOT / "crates/rustify-core/src/playplay/data/NOTICE.md"),
+            "PlayPlay notices differ")
+    for name in ("win_playplay.bin", "win_tables.bin"):
+        recorded = digest(ROOT / "crates/rustify-core/src/playplay/data" / name)
+        require(f"`data/{name}`: `{recorded}`" in playplay_notice,
+                f"PlayPlay notice digest mismatch: {name}")
+    for name in embedded:
         if name == "LICENSE":
             require('include_str!("../../../LICENSE")' in rust, "missing MIT and component guide")
         elif name != "RUSTIFY-LICENSE.md":
@@ -133,7 +150,7 @@ def check_source():
                 all(name in text for name in COVERED_PATHS) and "THIRD-PARTY-NOTICES.md" in text,
                 f"missing license boundaries: {file}")
     for file in (ROOT / "packaging").glob("*/*.metainfo.xml"):
-        require("LicenseRef-proprietary AND MIT AND CC-BY-NC-SA-4.0 AND OFL-1.1 AND MPL-2.0"
+        require("LicenseRef-proprietary AND MIT AND OFL-1.1 AND MPL-2.0"
                 in content(file), str(file))
     for file in ("scripts/package-linux.sh", "packaging/aur/PKGBUILD.in"):
         require(LICENSE_ID in content(ROOT / file), f"missing Rustify license: {file}")
