@@ -840,19 +840,28 @@ impl SpClient {
                 }
             };
             loop {
-                match resp.chunk().await {
-                    Ok(Some(data)) => {
+                // A stalled CDN connection must not keep the decoder waiting forever.
+                let next = tokio::time::timeout(Duration::from_secs(8), resp.chunk()).await;
+                match next {
+                    Err(_) => {
+                        last = Some(SpotifyError::Io(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "audio download stalled",
+                        )));
+                        break;
+                    }
+                    Ok(Ok(Some(data))) => {
                         offset += data.len() as u64;
                         if out.send(Chunk::Data(data.to_vec())).is_err() {
                             // The reason is reported by the decryption side.
                             return Ok(());
                         }
                     }
-                    Ok(None) => {
+                    Ok(Ok(None)) => {
                         let _ = out.send(Chunk::End);
                         return Ok(());
                     }
-                    Err(e) => {
+                    Ok(Err(e)) => {
                         last = Some(e.into());
                         break;
                     }
