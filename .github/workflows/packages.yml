@@ -52,7 +52,7 @@ jobs:
           python3 scripts/update-linux-packaging.py --version "$VERSION" --date "$(date -u +%F)"
           VERSION="$VERSION" bash scripts/package-flatpak.sh
       - uses: actions/upload-artifact@v4
-        if: github.ref != 'refs/heads/ci/v0.2.4-preflight'
+        if: github.ref != 'refs/heads/ci/v0.2.4-preflight' && github.head_ref != 'ci/v0.2.4-preflight'
         with:
           name: flatpak
           path: dist/linux/*.flatpak
@@ -86,7 +86,7 @@ jobs:
           mkdir -p dist/linux
           cp "$SNAP" "dist/linux/rustify_${VERSION}_amd64.snap"
       - uses: actions/upload-artifact@v4
-        if: github.ref != 'refs/heads/ci/v0.2.4-preflight'
+        if: github.ref != 'refs/heads/ci/v0.2.4-preflight' && github.head_ref != 'ci/v0.2.4-preflight'
         with:
           name: snap
           path: dist/linux/*.snap
