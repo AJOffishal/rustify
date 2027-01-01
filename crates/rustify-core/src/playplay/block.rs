@@ -10,6 +10,9 @@ const TABLE_COUNT: usize = 112;
 const TABLE_SIZE: usize = 256;
 const ROUNDS: usize = 13;
 
+type Table = [u32; TABLE_SIZE];
+pub(crate) type Tables = [Table; TABLE_COUNT];
+
 /// Table-group indices (0..27) for the four output words of each round.
 const ROUND_GROUPS: [[usize; 4]; ROUNDS] = [
     [11, 10, 8, 9],
@@ -44,49 +47,108 @@ const ROUND_PERMS: [[usize; 16]; ROUNDS] = [
     [3, 0, 1, 2, 14, 15, 12, 13, 6, 7, 4, 5, 11, 8, 9, 10],
 ];
 
-fn tables() -> &'static [u32] {
-    static TABLES: OnceLock<Box<[u32]>> = OnceLock::new();
+pub(crate) fn tables() -> &'static Tables {
+    static TABLES: OnceLock<Box<Tables>> = OnceLock::new();
     TABLES.get_or_init(|| {
         let raw = include_bytes!("data/win_tables.bin");
-        raw.chunks_exact(4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .collect::<Vec<_>>()
-            .into_boxed_slice()
+        assert_eq!(
+            raw.len(),
+            TABLE_COUNT * TABLE_SIZE * 4,
+            "win_tables.bin has the wrong size"
+        );
+        let mut out = Box::new([[0u32; TABLE_SIZE]; TABLE_COUNT]);
+        for (table_index, table) in out.iter_mut().enumerate() {
+            for (byte, entry) in table.iter_mut().enumerate() {
+                let p = (table_index * TABLE_SIZE + byte) * 4;
+                *entry = u32::from_le_bytes([raw[p], raw[p + 1], raw[p + 2], raw[p + 3]]);
+            }
+        }
+        out
     })
 }
 
-#[inline]
-fn read_u32(bytes: &[u8; 0x2e8], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
+pub(crate) fn round_keys(state: &[u8; 0x2e8]) -> [u32; 52] {
+    let mut keys = [0u32; 52];
+    for (i, key) in keys.iter_mut().enumerate() {
+        let p = 0x10 + i * 4;
+        *key = u32::from_le_bytes([state[p], state[p + 1], state[p + 2], state[p + 3]]);
+    }
+    keys
+}
+
+#[inline(always)]
+fn input_byte(words: [u32; 4], index: usize) -> usize {
+    ((words[index >> 2] >> ((index & 3) * 8)) as u8) as usize
+}
+
+#[inline(always)]
+fn round_word<const R: usize, const J: usize>(
+    words: [u32; 4],
+    keys: &[u32; 52],
+    tables: &'static Tables,
+) -> u32 {
+    let base = ROUND_GROUPS[R][J] * 4;
+    let perm = ROUND_PERMS[R];
+    let mut value = keys[R * 4 + J];
+    value ^= tables[base][input_byte(words, perm[J * 4])];
+    value ^= tables[base + 1][input_byte(words, perm[J * 4 + 1])];
+    value ^= tables[base + 2][input_byte(words, perm[J * 4 + 2])];
+    value ^= tables[base + 3][input_byte(words, perm[J * 4 + 3])];
+    value
+}
+
+#[inline(always)]
+fn round<const R: usize>(
+    words: [u32; 4],
+    keys: &[u32; 52],
+    tables: &'static Tables,
+) -> [u32; 4] {
+    [
+        round_word::<R, 0>(words, keys, tables),
+        round_word::<R, 1>(words, keys, tables),
+        round_word::<R, 2>(words, keys, tables),
+        round_word::<R, 3>(words, keys, tables),
+    ]
+}
+
+/// Transform `state[0..16]` with cached round keys and tables.
+#[inline(always)]
+pub(crate) fn transform_cached(
+    state: &[u8; 0x2e8],
+    keys: &[u32; 52],
+    tables: &'static Tables,
+    out: &mut [u8; 16],
+) {
+    let mut words = [
+        u32::from_le_bytes([state[0], state[1], state[2], state[3]]),
+        u32::from_le_bytes([state[4], state[5], state[6], state[7]]),
+        u32::from_le_bytes([state[8], state[9], state[10], state[11]]),
+        u32::from_le_bytes([state[12], state[13], state[14], state[15]]),
+    ];
+    words = round::<0>(words, keys, tables);
+    words = round::<1>(words, keys, tables);
+    words = round::<2>(words, keys, tables);
+    words = round::<3>(words, keys, tables);
+    words = round::<4>(words, keys, tables);
+    words = round::<5>(words, keys, tables);
+    words = round::<6>(words, keys, tables);
+    words = round::<7>(words, keys, tables);
+    words = round::<8>(words, keys, tables);
+    words = round::<9>(words, keys, tables);
+    words = round::<10>(words, keys, tables);
+    words = round::<11>(words, keys, tables);
+    words = round::<12>(words, keys, tables);
+    out[0..4].copy_from_slice(&words[0].to_le_bytes());
+    out[4..8].copy_from_slice(&words[1].to_le_bytes());
+    out[8..12].copy_from_slice(&words[2].to_le_bytes());
+    out[12..16].copy_from_slice(&words[3].to_le_bytes());
 }
 
 /// Transform `state[0..16]` with the round keys in `state[0x10..0xe0]`.
+#[cfg(test)]
 pub(crate) fn block_transform(state: &[u8; 0x2e8], out: &mut [u8; 16]) {
-    let tables = tables();
-    debug_assert_eq!(tables.len(), TABLE_COUNT * TABLE_SIZE);
-    let mut block = [0u8; 16];
-    block.copy_from_slice(&state[..16]);
-
-    for r in 0..ROUNDS {
-        let mut next = [0u8; 16];
-        for j in 0..4 {
-            let mut value = read_u32(state, 0x10 + 16 * r + 4 * j);
-            let group = ROUND_GROUPS[r][j];
-            for t in 0..4 {
-                let index = block[ROUND_PERMS[r][4 * j + t]] as usize;
-                value ^= tables[(group * 4 + t) * TABLE_SIZE + index];
-            }
-            next[4 * j..4 * j + 4].copy_from_slice(&value.to_le_bytes());
-        }
-        block = next;
-    }
-
-    out.copy_from_slice(&block);
+    let keys = round_keys(state);
+    transform_cached(state, &keys, tables(), out);
 }
 
 /// Apply the post-transform countdown and permutation-byte updates.

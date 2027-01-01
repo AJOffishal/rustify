@@ -1,7 +1,7 @@
 //! PlayPlay audio decryption engine (license response -> key -> stream cipher).
 //!
-//! PlayPlay v5 token `029e6d79cfb7820ca6c35972d33c442a` is still accepted by
-//! the live backend. The Windows Spotify client's key-derivation, context
+//! PlayPlay v5 token `0213a00644c2185c48cead464fbf6625` identifies the Windows
+//! Spotify 1.3.14.3042 client protocol. The client's key-derivation, context
 //! initialization, seek and reseed routines are executed by our own lifted
 //! interpreter in `winvm`; the block transform is a clean implementation using
 //! the fixed tables in `data/win_tables.bin`. See `data/NOTICE.md`.
@@ -14,8 +14,8 @@ use std::fmt;
 /// PlayPlay protocol constants accepted by the live backend.
 pub const PLAYPLAY_VERSION: i32 = 5;
 pub const PLAYPLAY_TOKEN: [u8; 16] = [
-    0x02, 0x9e, 0x6d, 0x79, 0xcf, 0xb7, 0x82, 0x0c,
-    0xa6, 0xc3, 0x59, 0x72, 0xd3, 0x3c, 0x44, 0x2a,
+    0x02, 0x13, 0xa0, 0x06, 0x44, 0xc2, 0x18, 0x5c,
+    0x48, 0xce, 0xad, 0x46, 0x4f, 0xbf, 0x66, 0x25,
 ];
 
 #[derive(Debug, Clone)]
@@ -39,6 +39,8 @@ struct Cipher {
     state: [u8; 0x2e8],
     keystream: [u8; 16],
     block: u64,
+    keys: [u32; 52],
+    tables: &'static block::Tables,
 }
 
 pub struct PlayPlayEngine {
@@ -94,9 +96,17 @@ fn parse_license(response: &[u8]) -> Result<([u8; 16], [u8; 4]), PlayPlayError> 
 }
 
 impl Cipher {
+    fn refresh_keys(&mut self) {
+        self.keys = block::round_keys(&self.state);
+    }
+
     fn seek(&mut self, block: u64) -> Result<(), PlayPlayError> {
+        if block > u32::MAX as u64 {
+            return Err(PlayPlayError("PlayPlay block index is out of range".into()));
+        }
         winvm::seek_state(&mut self.state, block).map_err(PlayPlayError)?;
-        block::block_transform(&self.state, &mut self.keystream);
+        self.refresh_keys();
+        block::transform_cached(&self.state, &self.keys, self.tables, &mut self.keystream);
         self.block = block;
         Ok(())
     }
@@ -104,8 +114,9 @@ impl Cipher {
     fn next_block(&mut self) -> Result<(), PlayPlayError> {
         if block::advance(&mut self.state) {
             winvm::reseed_state(&mut self.state).map_err(PlayPlayError)?;
+            self.refresh_keys();
         }
-        block::block_transform(&self.state, &mut self.keystream);
+        block::transform_cached(&self.state, &self.keys, self.tables, &mut self.keystream);
         self.block = self.block.wrapping_add(1);
         Ok(())
     }
@@ -116,15 +127,28 @@ impl Cipher {
         }
         let block = offset >> 4;
         if block != self.block {
-            self.seek(block)?;
+            if self.block.checked_add(1) == Some(block) {
+                self.next_block()?;
+            } else {
+                self.seek(block)?;
+            }
         }
         let mut position = (offset & 15) as usize;
         let mut pos = 0usize;
         while pos < data.len() {
             let available = 16 - position;
             let count = available.min(data.len() - pos);
-            for i in 0..count {
-                data[pos + i] ^= self.keystream[position + i];
+            if count == 16 && position == 0 {
+                let k0 = u64::from_le_bytes(self.keystream[0..8].try_into().unwrap());
+                let k1 = u64::from_le_bytes(self.keystream[8..16].try_into().unwrap());
+                let d0 = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap()) ^ k0;
+                let d1 = u64::from_le_bytes(data[pos + 8..pos + 16].try_into().unwrap()) ^ k1;
+                data[pos..pos + 8].copy_from_slice(&d0.to_le_bytes());
+                data[pos + 8..pos + 16].copy_from_slice(&d1.to_le_bytes());
+            } else {
+                for i in 0..count {
+                    data[pos + i] ^= self.keystream[position + i];
+                }
             }
             pos += count;
             position = 0;
@@ -149,13 +173,17 @@ impl PlayPlayEngine {
 
     pub fn init_cipher(&mut self, key: &[u8; 28]) -> Result<(), PlayPlayError> {
         let state = winvm::init_state(key).map_err(PlayPlayError)?;
+        let tables = block::tables();
+        let keys = block::round_keys(&state);
         let mut keystream = [0u8; 16];
-        block::block_transform(&state, &mut keystream);
+        block::transform_cached(&state, &keys, tables, &mut keystream);
         // The initial state is already positioned at block 0.
         self.cipher = Some(Cipher {
             state,
             keystream,
             block: 0,
+            keys,
+            tables,
         });
         Ok(())
     }
@@ -247,6 +275,83 @@ mod tests {
         let key = engine.derive(&response).unwrap();
         engine.init_cipher(&key).unwrap();
         engine.decrypt(12345, &mut []).unwrap();
+    }
+
+    #[test]
+    fn license_parser_variants() {
+        let f1 = cipher_hex("000102030405060708090a0b0c0d0e0f");
+        let f2 = cipher_hex("01000000");
+        let normal = cipher_hex("0a10000102030405060708090a0b0c0d0e0f120401000000");
+        let swapped = cipher_hex("1204010000000a10000102030405060708090a0b0c0d0e0f");
+        let parsed = parse_license(&normal).unwrap();
+        assert_eq!(parsed.0.to_vec(), f1);
+        assert_eq!(parsed.1.to_vec(), f2);
+        assert_eq!(parse_license(&swapped).unwrap().0.to_vec(), f1);
+        for bad in [
+            cipher_hex("0a10000102030405060708090a0b0c0d0e0f"),
+            cipher_hex("0a0f000102030405060708090a0b0c0d0e0f120401000000"),
+            cipher_hex("0a10000102030405060708090a0b0c0d0e0f12050100000000"),
+            cipher_hex("0a10000102030405060708090a0b0c0d0e0f0a10000102030405060708090a0b0c0d0e0f"),
+            cipher_hex("080000000000000000000000000000000000000000000000"),
+        ] {
+            assert!(parse_license(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn reseed_boundary_vectors() {
+        let record: [u8; 28] =
+            cipher_hex("ba3c57099cac756d7955ddfd44af683526107de96ec8cf3b01000000")
+                .try_into()
+                .unwrap();
+        let mut engine = PlayPlayEngine::new().unwrap();
+        engine.init_cipher(&record).unwrap();
+        for (block, hex) in [
+            (62_060u64, "5f828fe617b6d34c2bf1ac0210a71904"),
+            (62_061, "6c136053d92abfc272dd38cbaad133e1"),
+            (127_596, "a0b25d6ba8655ff7ac04f6076f8fd9bb"),
+            (127_597, "f616926758e2c5089707c77232354a39"),
+            (193_132, "4c48ef7d7f516253a4f4ec1fb7529660"),
+            (193_133, "79f302dcd64a978b573262f250adaf3d"),
+            (258_668, "fbce96687060f19017523f7ed11ca6f6"),
+            (258_669, "cd1460583db0d589512388f80d558e04"),
+        ] {
+            let mut buf = [0u8; 16];
+            engine.decrypt(block * 16, &mut buf).unwrap();
+            assert_eq!(buf.to_vec(), cipher_hex(hex), "block {block}");
+        }
+        // Seeking to the next block after finishing one uses next_block, and
+        // offsets beyond the lifted 32-bit block index are rejected.
+        let mut buf = [0u8; 16];
+        assert!(engine.decrypt((1u64 << 32) * 16, &mut buf).is_err());
+        engine.decrypt(0x119 * 16, &mut buf).unwrap();
+        assert_eq!(
+            buf.to_vec(),
+            cipher_hex("9cd4564a5d643903790b86d434fb4f63")
+        );
+    }
+
+    #[test]
+    fn aligned_chunks_match_whole() {
+        let record: [u8; 28] =
+            cipher_hex("ba3c57099cac756d7955ddfd44af683526107de96ec8cf3b01000000")
+                .try_into()
+                .unwrap();
+        let original: Vec<u8> = (0..512).map(|i| ((i * 37 + 11) & 0xff) as u8).collect();
+        let mut whole_engine = PlayPlayEngine::new().unwrap();
+        whole_engine.init_cipher(&record).unwrap();
+        let mut whole = original.clone();
+        whole_engine.decrypt(0, &mut whole).unwrap();
+
+        let mut chunk_engine = PlayPlayEngine::new().unwrap();
+        chunk_engine.init_cipher(&record).unwrap();
+        let mut chunks = original.clone();
+        for offset in (0..chunks.len()).step_by(16) {
+            chunk_engine
+                .decrypt(offset as u64, &mut chunks[offset..offset + 16])
+                .unwrap();
+        }
+        assert_eq!(chunks, whole);
     }
 
     #[test]

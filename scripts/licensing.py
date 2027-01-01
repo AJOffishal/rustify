@@ -101,6 +101,13 @@ def check_source():
     require("LICENSES/PlayPlay-NOTICE.md" in embedded and
             not any(name.startswith("LICENSES/SpotiRip-") for name in embedded),
             "missing PlayPlay notice or obsolete SpotiRip notice present")
+    playplay_notice = content(DOC / "LICENSES/PlayPlay-NOTICE.md")
+    require(playplay_notice == content(ROOT / "crates/rustify-core/src/playplay/data/NOTICE.md"),
+            "PlayPlay notices differ")
+    for name in ("win_playplay.bin", "win_tables.bin"):
+        recorded = digest(ROOT / "crates/rustify-core/src/playplay/data" / name)
+        require(f"`data/{name}`: `{recorded}`" in playplay_notice,
+                f"PlayPlay notice digest mismatch: {name}")
     for name in embedded:
         if name == "LICENSE":
             require('include_str!("../../../LICENSE")' in rust, "missing MIT and component guide")

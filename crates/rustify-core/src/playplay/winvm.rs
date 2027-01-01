@@ -1,13 +1,13 @@
 //! Self-contained execution of the selected Windows Spotify PlayPlay routines.
 //!
 //! The snapshot in `data/win_playplay.bin` is lifted from the locally installed
-//! Spotify 1.3.14.3042 client by `lift_win_playplay.py`; it contains the
-//! derive/init/seek/reseed functions and the static data pages they read. No
-//! SpotiRip code or data is used.
+//! Spotify 1.3.14.3042 client; it contains the derive/init/seek/reseed
+//! functions and the static data pages they read. No SpotiRip code or data is
+//! used.
 
 use flate2::read::ZlibDecoder;
-use std::io::Read;
-use std::sync::{Arc, OnceLock};
+use std::io::{BufReader, Read};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const IB: u64 = 0x180000000;
 const IMAGE_LEN: usize = 0x2a00000;
@@ -31,6 +31,35 @@ const PEB_VA: u64 = ENV_BASE;
 const LDR_VA: u64 = ENV_BASE + 0x1000;
 const ENTRY_VA: u64 = ENV_BASE + 0x2000;
 const MODULE_VA: u64 = ENV_BASE + 0x3000;
+
+const PAGE_SIZE: usize = 4096;
+const REGION_BASES: [u64; 8] = [IB, STACK_BASE, DATA_BASE, HEAP_BASE, ARENA_CIPHER, ARENA_DERIVE, TEB_BASE, ENV_BASE];
+const REGION_SIZES: [usize; 8] = [IMAGE_LEN, STACK_SIZE, DATA_SIZE, HEAP_SIZE, ARENA_SIZE, ARENA_SIZE, 0x10000, ENV_SIZE];
+const REGION_PAGE_BASE: [usize; 8] = [0, 10752, 11776, 12800, 16896, 16928, 16960, 16976];
+const TOTAL_VM_PAGES: usize = 16980;
+
+fn classify_page(addr: u64) -> Option<(u8, usize)> {
+    for tag in 0..8usize {
+        let base = REGION_BASES[tag];
+        let size = REGION_SIZES[tag] as u64;
+        if addr >= base && addr < base + size {
+            return Some((tag as u8, (addr - base) as usize));
+        }
+    }
+    None
+}
+
+fn decode_page_id(id: u32) -> (u8, usize) {
+    let id = id as usize;
+    if id >= 16976 { return (7, (id - 16976) * PAGE_SIZE); }
+    if id >= 16960 { return (6, (id - 16960) * PAGE_SIZE); }
+    if id >= 16928 { return (5, (id - 16928) * PAGE_SIZE); }
+    if id >= 16896 { return (4, (id - 16896) * PAGE_SIZE); }
+    if id >= 12800 { return (3, (id - 12800) * PAGE_SIZE); }
+    if id >= 11776 { return (2, (id - 11776) * PAGE_SIZE); }
+    if id >= 10752 { return (1, (id - 10752) * PAGE_SIZE); }
+    (0, id * PAGE_SIZE)
+}
 
 const OP_TRAP: u8 = 0;
 const OP_NOP: u8 = 1;
@@ -181,7 +210,8 @@ struct Insn {
 
 struct Snapshot {
     insns: Vec<Insn>,
-    pages: Vec<(u32, Vec<u8>)>,
+    page_rvas: Vec<u32>,
+    page_data: Vec<u8>,
     stubs: Vec<u16>,
     ext_rvas: Vec<(u32, u32)>,
     imports: Vec<(u32, u32)>,
@@ -200,95 +230,107 @@ fn r_i64(b: &[u8], p: usize) -> i64 {
     i64::from_le_bytes(b[p..p + 8].try_into().unwrap())
 }
 
+const MAX_SNAPSHOT_INSNS: usize = 1_000_000;
+const MAX_SNAPSHOT_PAGES: usize = 16_384;
+const MAX_SNAPSHOT_STUBS: usize = 1_000_000;
+const MAX_SNAPSHOT_TABLE: usize = 1_000_000;
+
 fn load_snapshot() -> Result<Arc<Snapshot>, String> {
     let z: &[u8] = include_bytes!("data/win_playplay.bin");
-    let mut raw = Vec::new();
-    ZlibDecoder::new(z)
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("snapshot inflate: {e}"))?;
-    if raw.len() < 20 || &raw[0..4] != b"PPX1" {
+    let mut r = BufReader::with_capacity(64 * 1024, ZlibDecoder::new(z));
+    let mut hdr = [0u8; 20];
+    r.read_exact(&mut hdr).map_err(|e| format!("snapshot inflate: {e}"))?;
+    if &hdr[0..4] != b"PPX1" {
         return Err("invalid snapshot".into());
     }
-    let icount = r_u32(&raw, 4) as usize;
-    let pcount = r_u32(&raw, 8) as usize;
-    let scount = r_u32(&raw, 12) as usize;
-    let icount_imports = r_u32(&raw, 16) as usize;
-    let mut pos = 20usize;
+    let icount = r_u32(&hdr, 4) as usize;
+    let pcount = r_u32(&hdr, 8) as usize;
+    let scount = r_u32(&hdr, 12) as usize;
+    let icount_imports = r_u32(&hdr, 16) as usize;
+    if icount > MAX_SNAPSHOT_INSNS
+        || pcount > MAX_SNAPSHOT_PAGES
+        || scount > MAX_SNAPSHOT_STUBS
+        || icount_imports > MAX_SNAPSHOT_TABLE
+    {
+        return Err("snapshot header out of range".into());
+    }
     let mut insns = Vec::with_capacity(icount);
+    let mut insn_hdr = [0u8; 16];
+    let mut ops_raw = [0u8; 48];
     for _ in 0..icount {
-        let rva = r_u32(&raw, pos);
-        let op = raw[pos + 4];
-        let width = raw[pos + 5];
-        let cond = raw[pos + 6];
-        let target = r_i32(&raw, pos + 8);
-        let next = r_i32(&raw, pos + 12);
-        pos += 16;
+        r.read_exact(&mut insn_hdr).map_err(|e| format!("snapshot inflate: {e}"))?;
+        r.read_exact(&mut ops_raw).map_err(|e| format!("snapshot inflate: {e}"))?;
+        let rva = r_u32(&insn_hdr, 0);
+        let op = insn_hdr[4];
+        let width = insn_hdr[5];
+        let cond = insn_hdr[6];
+        let target = r_i32(&insn_hdr, 8);
+        let next = r_i32(&insn_hdr, 12);
         let mut ops = [Opnd::default(); 3];
-        for o in &mut ops {
-            o.kind = raw[pos];
-            o.width = raw[pos + 1];
-            o.reg = raw[pos + 2];
-            o.idx = raw[pos + 3];
-            o.scale = raw[pos + 4];
-            o.seg = raw[pos + 5];
-            o.disp = r_i64(&raw, pos + 8);
-            pos += 16;
+        for (i, o) in ops.iter_mut().enumerate() {
+            let p = i * 16;
+            o.kind = ops_raw[p];
+            o.width = ops_raw[p + 1];
+            o.reg = ops_raw[p + 2];
+            o.idx = ops_raw[p + 3];
+            o.scale = ops_raw[p + 4];
+            o.seg = ops_raw[p + 5];
+            o.disp = r_i64(&ops_raw, p + 8);
+            let reg_ok = o.reg <= 19 || o.reg >= 0xFD;
+            let idx_ok = o.idx <= 15 || o.idx == 0xFF;
+            if !reg_ok || !idx_ok {
+                return Err(format!("snapshot operand register out of range at rva {rva:#x}"));
+            }
         }
-        insns.push(Insn {
-            rva,
-            op,
-            width,
-            cond,
-            target,
-            next,
-            ops,
-        });
+        insns.push(Insn { rva, op, width, cond, target, next, ops });
+    }
+    if !insns.windows(2).all(|pair| pair[0].rva < pair[1].rva) {
+        return Err("snapshot instructions are not sorted".into());
     }
     let mut page_rvas = Vec::with_capacity(pcount);
+    let mut b4 = [0u8; 4];
     for _ in 0..pcount {
-        page_rvas.push(r_u32(&raw, pos));
-        pos += 4;
+        r.read_exact(&mut b4).map_err(|e| format!("snapshot inflate: {e}"))?;
+        page_rvas.push(r_u32(&b4, 0));
     }
-    let mut pages = Vec::with_capacity(pcount);
-    for &rva in &page_rvas {
-        let end = pos + 0x1000;
-        if end > raw.len() {
-            return Err("truncated snapshot pages".into());
-        }
-        pages.push((rva, raw[pos..end].to_vec()));
-        pos = end;
-    }
+    let page_bytes = pcount.checked_mul(0x1000).ok_or_else(|| "snapshot too large".to_string())?;
+    let mut page_data = vec![0u8; page_bytes];
+    r.read_exact(&mut page_data).map_err(|e| format!("snapshot inflate: {e}"))?;
     let mut stubs = Vec::with_capacity(scount);
+    let mut b2 = [0u8; 2];
     for _ in 0..scount {
-        stubs.push(r_u16(&raw, pos));
-        pos += 2;
+        r.read_exact(&mut b2).map_err(|e| format!("snapshot inflate: {e}"))?;
+        stubs.push(r_u16(&b2, 0));
     }
-    if pos + 4 > raw.len() {
-        return Err("truncated snapshot ext table".into());
+    r.read_exact(&mut b4).map_err(|e| format!("snapshot inflate: {e}"))?;
+    let ext_count = r_u32(&b4, 0) as usize;
+    if ext_count > MAX_SNAPSHOT_TABLE {
+        return Err("snapshot extension table out of range".into());
     }
-    let ext_count = r_u32(&raw, pos) as usize;
-    pos += 4;
     let mut ext_rvas = Vec::with_capacity(ext_count);
+    let mut b8 = [0u8; 8];
     for _ in 0..ext_count {
-        ext_rvas.push((r_u32(&raw, pos), r_u32(&raw, pos + 4)));
-        pos += 8;
+        r.read_exact(&mut b8).map_err(|e| format!("snapshot inflate: {e}"))?;
+        let (rva, slot) = (r_u32(&b8, 0), r_u32(&b8, 4));
+        if slot as usize >= stubs.len() {
+            return Err("snapshot stub index out of range".into());
+        }
+        ext_rvas.push((rva, slot));
     }
-    if pos + 4 > raw.len() {
-        return Err("truncated snapshot imports".into());
-    }
-    let import_count = r_u32(&raw, pos) as usize;
-    pos += 4;
-    if import_count != icount_imports {
+    r.read_exact(&mut b4).map_err(|e| format!("snapshot inflate: {e}"))?;
+    let import_count = r_u32(&b4, 0) as usize;
+    if import_count != icount_imports || import_count > MAX_SNAPSHOT_TABLE {
         return Err("import count mismatch".into());
     }
     let mut imports = Vec::with_capacity(import_count);
     for _ in 0..import_count {
-        imports.push((r_u32(&raw, pos), r_u32(&raw, pos + 4)));
-        pos += 8;
+        r.read_exact(&mut b8).map_err(|e| format!("snapshot inflate: {e}"))?;
+        imports.push((r_u32(&b8, 0), r_u32(&b8, 4)));
     }
     Ok(Arc::new(Snapshot {
         insns,
-        pages,
+        page_rvas,
+        page_data,
         stubs,
         ext_rvas,
         imports,
@@ -338,6 +380,11 @@ struct WinVm {
     capture_field2: u64,
     captured: Option<[u8; 28]>,
     cur_rva: u32,
+    track_dirty: bool,
+    dirty_bits: Vec<u64>,
+    saved_bits: Vec<u64>,
+    dirty_list: Vec<u32>,
+    pristine: std::collections::HashMap<u32, Box<[u8; PAGE_SIZE]>>,
 }
 
 #[derive(Clone, Copy)]
@@ -371,11 +418,17 @@ impl WinVm {
             capture_field2: 0,
             captured: None,
             cur_rva: 0,
+            track_dirty: false,
+            dirty_bits: vec![0u64; TOTAL_VM_PAGES.div_ceil(64)],
+            saved_bits: vec![0u64; TOTAL_VM_PAGES.div_ceil(64)],
+            dirty_list: Vec::new(),
+            pristine: std::collections::HashMap::new(),
         };
-        for (rva, page) in &vm.snap.pages {
-            let p = *rva as usize;
+        for (i, &rva) in vm.snap.page_rvas.iter().enumerate() {
+            let p = rva as usize;
             if p + 0x1000 <= IMAGE_LEN {
-                vm.image[p..p + 0x1000].copy_from_slice(page);
+                let src = &vm.snap.page_data[i * 0x1000..(i + 1) * 0x1000];
+                vm.image[p..p + 0x1000].copy_from_slice(src);
             }
         }
         // IAT stubs
@@ -432,6 +485,57 @@ impl WinVm {
         &self.image[off..off + n]
     }
 
+    fn snapshot_page(&self, tag: u8, off: usize) -> [u8; PAGE_SIZE] {
+        match tag {
+            0 => self.image[off..off + PAGE_SIZE].try_into().unwrap(),
+            1 => self.stack[off..off + PAGE_SIZE].try_into().unwrap(),
+            2 => self.data[off..off + PAGE_SIZE].try_into().unwrap(),
+            3 => self.heap[off..off + PAGE_SIZE].try_into().unwrap(),
+            4 => self.arena_cipher[off..off + PAGE_SIZE].try_into().unwrap(),
+            5 => self.arena_derive[off..off + PAGE_SIZE].try_into().unwrap(),
+            6 => self.teb[off..off + PAGE_SIZE].try_into().unwrap(),
+            _ => self.env[off..off + PAGE_SIZE].try_into().unwrap(),
+        }
+    }
+
+    fn enable_reuse(&mut self) {
+        self.track_dirty = true;
+    }
+
+    fn reset_reuse(&mut self) {
+        let dirty = std::mem::take(&mut self.dirty_list);
+        for &id in &dirty {
+            let (tag, off) = decode_page_id(id);
+            let page = &self.pristine[&id];
+            match tag {
+                0 => self.image[off..off + PAGE_SIZE].copy_from_slice(&page[..]),
+                1 => self.stack[off..off + PAGE_SIZE].copy_from_slice(&page[..]),
+                2 => self.data[off..off + PAGE_SIZE].copy_from_slice(&page[..]),
+                3 => self.heap[off..off + PAGE_SIZE].copy_from_slice(&page[..]),
+                4 => self.arena_cipher[off..off + PAGE_SIZE].copy_from_slice(&page[..]),
+                5 => self.arena_derive[off..off + PAGE_SIZE].copy_from_slice(&page[..]),
+                6 => self.teb[off..off + PAGE_SIZE].copy_from_slice(&page[..]),
+                _ => self.env[off..off + PAGE_SIZE].copy_from_slice(&page[..]),
+            }
+            let wi = (id / 64) as usize;
+            let bit = 1u64 << (id % 64);
+            self.dirty_bits[wi] &= !bit;
+        }
+        self.gpr = [0; 16];
+        self.xmm = [[0; 2]; 16];
+        self.rflags = 0x202;
+        self.gs_base = TEB_BASE;
+        self.heap_ptr = HEAP_BASE;
+        self.de174 = None;
+        self.rdt = 0;
+        self.capture_addr = 0;
+        self.capture_obj = 0;
+        self.capture_field2 = 0;
+        self.captured = None;
+        self.cur_rva = 0;
+    }
+
+
     fn write_image(&mut self, va: u64, value: u64) {
         let off = (va - IB) as usize;
         self.image[off..off + 8].copy_from_slice(&value.to_le_bytes());
@@ -442,150 +546,244 @@ impl WinVm {
         self.image[off..off + 4].copy_from_slice(&value.to_le_bytes());
     }
 
+    fn slice_offset(va: u64, n: usize, base: u64, size: usize) -> Option<usize> {
+        let off = va.checked_sub(base)?;
+        if off <= size as u64 && n as u64 <= size as u64 - off {
+            Some(off as usize)
+        } else {
+            None
+        }
+    }
+
     fn region(&self, va: u64, n: usize) -> Option<&[u8]> {
-        if va >= IB && va + n as u64 <= IB + IMAGE_LEN as u64 {
-            let o = (va - IB) as usize;
+        if let Some(o) = Self::slice_offset(va, n, IB, IMAGE_LEN) {
             return Some(&self.image[o..o + n]);
         }
-        if va >= STACK_BASE && va + n as u64 <= STACK_BASE + STACK_SIZE as u64 {
-            let o = (va - STACK_BASE) as usize;
+        if let Some(o) = Self::slice_offset(va, n, STACK_BASE, STACK_SIZE) {
             return Some(&self.stack[o..o + n]);
         }
-        if va >= DATA_BASE && va + n as u64 <= DATA_BASE + DATA_SIZE as u64 {
-            let o = (va - DATA_BASE) as usize;
+        if let Some(o) = Self::slice_offset(va, n, DATA_BASE, DATA_SIZE) {
             return Some(&self.data[o..o + n]);
         }
-        if va >= HEAP_BASE && va + n as u64 <= HEAP_BASE + HEAP_SIZE as u64 {
-            let o = (va - HEAP_BASE) as usize;
+        if let Some(o) = Self::slice_offset(va, n, HEAP_BASE, HEAP_SIZE) {
             return Some(&self.heap[o..o + n]);
         }
-        if va >= ARENA_CIPHER && va + n as u64 <= ARENA_CIPHER + ARENA_SIZE as u64 {
-            let o = (va - ARENA_CIPHER) as usize;
+        if let Some(o) = Self::slice_offset(va, n, ARENA_CIPHER, ARENA_SIZE) {
             return Some(&self.arena_cipher[o..o + n]);
         }
-        if va >= ARENA_DERIVE && va + n as u64 <= ARENA_DERIVE + ARENA_SIZE as u64 {
-            let o = (va - ARENA_DERIVE) as usize;
+        if let Some(o) = Self::slice_offset(va, n, ARENA_DERIVE, ARENA_SIZE) {
             return Some(&self.arena_derive[o..o + n]);
         }
-        if va >= TEB_BASE && va + n as u64 <= TEB_BASE + 0x10000 {
-            let o = (va - TEB_BASE) as usize;
+        if let Some(o) = Self::slice_offset(va, n, TEB_BASE, 0x10000) {
             return Some(&self.teb[o..o + n]);
         }
-        if va >= ENV_BASE && va + n as u64 <= ENV_BASE + ENV_SIZE as u64 {
-            let o = (va - ENV_BASE) as usize;
+        if let Some(o) = Self::slice_offset(va, n, ENV_BASE, ENV_SIZE) {
             return Some(&self.env[o..o + n]);
         }
         None
     }
 
+    #[inline]
     fn read_bytes(&self, va: u64, dst: &mut [u8]) -> Result<(), String> {
         if dst.is_empty() {
             return Ok(());
         }
-        // regions are contiguous pages; split across boundaries only if needed
+        let n = dst.len();
+        macro_rules! direct_read {
+            ($buf:expr, $base:expr, $len:expr) => {{
+                let base = $base;
+                let len = $len;
+                if va >= base && n as u64 <= len as u64 && va - base <= len as u64 - n as u64 {
+                    let o = (va - base) as usize;
+                    dst.copy_from_slice(&$buf[o..o + n]);
+                    return Ok(());
+                }
+            }};
+        }
+        direct_read!(self.stack, STACK_BASE, STACK_SIZE);
+        direct_read!(self.data, DATA_BASE, DATA_SIZE);
+        direct_read!(self.image, IB, IMAGE_LEN);
+        direct_read!(self.arena_cipher, ARENA_CIPHER, ARENA_SIZE);
+        direct_read!(self.arena_derive, ARENA_DERIVE, ARENA_SIZE);
+        direct_read!(self.heap, HEAP_BASE, HEAP_SIZE);
+        direct_read!(self.teb, TEB_BASE, 0x10000u64);
+        direct_read!(self.env, ENV_BASE, ENV_SIZE);
         let mut done = 0usize;
         while done < dst.len() {
             let addr = va + done as u64;
             let remain = dst.len() - done;
-            let region = if addr >= IB && addr < IB + IMAGE_LEN as u64 {
-                let o = (addr - IB) as usize;
-                let take = remain.min(IMAGE_LEN - o);
-                dst[done..done + take].copy_from_slice(&self.image[o..o + take]);
-                done += take;
-                continue;
-            } else if addr >= STACK_BASE && addr < STACK_BASE + STACK_SIZE as u64 {
-                self.region(addr, remain.min((STACK_BASE + STACK_SIZE as u64 - addr) as usize))
-            } else if addr >= DATA_BASE && addr < DATA_BASE + DATA_SIZE as u64 {
-                self.region(addr, remain.min((DATA_BASE + DATA_SIZE as u64 - addr) as usize))
-            } else if addr >= HEAP_BASE && addr < HEAP_BASE + HEAP_SIZE as u64 {
-                self.region(addr, remain.min((HEAP_BASE + HEAP_SIZE as u64 - addr) as usize))
-            } else if addr >= ARENA_CIPHER && addr < ARENA_CIPHER + ARENA_SIZE as u64 {
-                self.region(addr, remain.min((ARENA_CIPHER + ARENA_SIZE as u64 - addr) as usize))
-            } else if addr >= ARENA_DERIVE && addr < ARENA_DERIVE + ARENA_SIZE as u64 {
-                self.region(addr, remain.min((ARENA_DERIVE + ARENA_SIZE as u64 - addr) as usize))
-            } else if addr >= TEB_BASE && addr < TEB_BASE + 0x10000 {
-                self.region(addr, remain.min((TEB_BASE + 0x10000 - addr) as usize))
-            } else if addr >= ENV_BASE && addr < ENV_BASE + ENV_SIZE as u64 {
-                self.region(addr, remain.min((ENV_BASE + ENV_SIZE as u64 - addr) as usize))
-            } else {
-                return Err(format!("read unmapped {addr:#x} len {remain} at {:#x}", self.cur_rva));
-            };
-            if let Some(sl) = region {
-                dst[done..done + sl.len()].copy_from_slice(sl);
-                done += sl.len();
-            } else {
-                return Err(format!("read unmapped {addr:#x} len {remain} at {:#x}", self.cur_rva));
-            }
+            let sl = self.region(addr, remain).ok_or_else(|| {
+                format!("read unmapped {addr:#x} len {remain} at {:#x}", self.cur_rva)
+            })?;
+            dst[done..done + sl.len()].copy_from_slice(sl);
+            done += sl.len();
         }
         Ok(())
     }
 
+    #[inline]
+    fn mark_dirty(&mut self, va: u64, len: usize) {
+        if !self.track_dirty {
+            return;
+        }
+        let mut p = va & !(PAGE_SIZE as u64 - 1);
+        let end = va.saturating_add(len as u64);
+        while p < end {
+            if let Some((tag, off)) = classify_page(p) {
+                let id = REGION_PAGE_BASE[tag as usize] as u32 + (off / PAGE_SIZE) as u32;
+                let wi = (id / 64) as usize;
+                let bit = 1u64 << (id % 64);
+                if (self.dirty_bits[wi] & bit) == 0 {
+                    self.dirty_bits[wi] |= bit;
+                    self.dirty_list.push(id);
+                    if (self.saved_bits[wi] & bit) == 0 {
+                        let page = self.snapshot_page(tag, off);
+                        self.saved_bits[wi] |= bit;
+                        self.pristine.insert(id, Box::new(page));
+                    }
+                }
+            }
+            match p.checked_add(PAGE_SIZE as u64) { Some(n) => p = n, None => break }
+        }
+    }
+
+    #[inline]
     fn write_bytes(&mut self, va: u64, src: &[u8]) -> Result<(), String> {
         if src.is_empty() {
             return Ok(());
         }
+        self.mark_dirty(va, src.len());
+        let n = src.len();
+        macro_rules! direct_write {
+            ($buf:expr, $base:expr, $len:expr) => {{
+                let base = $base;
+                let len = $len;
+                if va >= base && n as u64 <= len as u64 && va - base <= len as u64 - n as u64 {
+                    let o = (va - base) as usize;
+                    $buf[o..o + n].copy_from_slice(src);
+                    return Ok(());
+                }
+            }};
+        }
+        direct_write!(self.stack, STACK_BASE, STACK_SIZE);
+        direct_write!(self.data, DATA_BASE, DATA_SIZE);
+        direct_write!(self.image, IB, IMAGE_LEN);
+        direct_write!(self.arena_cipher, ARENA_CIPHER, ARENA_SIZE);
+        direct_write!(self.arena_derive, ARENA_DERIVE, ARENA_SIZE);
+        direct_write!(self.heap, HEAP_BASE, HEAP_SIZE);
+        direct_write!(self.teb, TEB_BASE, 0x10000u64);
+        direct_write!(self.env, ENV_BASE, ENV_SIZE);
         let mut done = 0usize;
         while done < src.len() {
             let addr = va + done as u64;
             let remain = src.len() - done;
-            let (region, take) = if addr >= IB && addr < IB + IMAGE_LEN as u64 {
-                let o = (addr - IB) as usize;
-                let take = remain.min(IMAGE_LEN - o);
-                (&mut self.image[o..o + take], take)
-            } else if addr >= STACK_BASE && addr < STACK_BASE + STACK_SIZE as u64 {
-                let max = (STACK_BASE + STACK_SIZE as u64 - addr) as usize;
-                let take = remain.min(max);
-                let o = (addr - STACK_BASE) as usize;
-                (&mut self.stack[o..o + take], take)
-            } else if addr >= DATA_BASE && addr < DATA_BASE + DATA_SIZE as u64 {
-                let max = (DATA_BASE + DATA_SIZE as u64 - addr) as usize;
-                let take = remain.min(max);
-                let o = (addr - DATA_BASE) as usize;
-                (&mut self.data[o..o + take], take)
-            } else if addr >= HEAP_BASE && addr < HEAP_BASE + HEAP_SIZE as u64 {
-                let max = (HEAP_BASE + HEAP_SIZE as u64 - addr) as usize;
-                let take = remain.min(max);
-                let o = (addr - HEAP_BASE) as usize;
-                (&mut self.heap[o..o + take], take)
-            } else if addr >= ARENA_CIPHER && addr < ARENA_CIPHER + ARENA_SIZE as u64 {
-                let max = (ARENA_CIPHER + ARENA_SIZE as u64 - addr) as usize;
-                let take = remain.min(max);
-                let o = (addr - ARENA_CIPHER) as usize;
-                (&mut self.arena_cipher[o..o + take], take)
-            } else if addr >= ARENA_DERIVE && addr < ARENA_DERIVE + ARENA_SIZE as u64 {
-                let max = (ARENA_DERIVE + ARENA_SIZE as u64 - addr) as usize;
-                let take = remain.min(max);
-                let o = (addr - ARENA_DERIVE) as usize;
-                (&mut self.arena_derive[o..o + take], take)
-            } else if addr >= TEB_BASE && addr < TEB_BASE + 0x10000 {
-                let max = (TEB_BASE + 0x10000 - addr) as usize;
-                let take = remain.min(max);
-                let o = (addr - TEB_BASE) as usize;
-                (&mut self.teb[o..o + take], take)
-            } else if addr >= ENV_BASE && addr < ENV_BASE + ENV_SIZE as u64 {
-                let max = (ENV_BASE + ENV_SIZE as u64 - addr) as usize;
-                let take = remain.min(max);
-                let o = (addr - ENV_BASE) as usize;
-                (&mut self.env[o..o + take], take)
-            } else {
-                return Err(format!("write unmapped {addr:#x} len {remain} at {:#x} rsp={:#x}", self.cur_rva, self.gpr[4]));
-            };
-            region.copy_from_slice(&src[done..done + take]);
+            let take = self.write_slow_part(addr, remain, &src[done..])?;
             done += take;
         }
         Ok(())
     }
 
+    #[inline(never)]
+    fn write_slow_part(&mut self, addr: u64, remain: usize, src: &[u8]) -> Result<usize, String> {
+        let (region, take) = if addr >= IB && addr < IB + IMAGE_LEN as u64 {
+            let o = (addr - IB) as usize;
+            let take = remain.min(IMAGE_LEN - o);
+            (&mut self.image[o..o + take], take)
+        } else if addr >= STACK_BASE && addr < STACK_BASE + STACK_SIZE as u64 {
+            let max = (STACK_BASE + STACK_SIZE as u64 - addr) as usize;
+            let take = remain.min(max);
+            let o = (addr - STACK_BASE) as usize;
+            (&mut self.stack[o..o + take], take)
+        } else if addr >= DATA_BASE && addr < DATA_BASE + DATA_SIZE as u64 {
+            let max = (DATA_BASE + DATA_SIZE as u64 - addr) as usize;
+            let take = remain.min(max);
+            let o = (addr - DATA_BASE) as usize;
+            (&mut self.data[o..o + take], take)
+        } else if addr >= HEAP_BASE && addr < HEAP_BASE + HEAP_SIZE as u64 {
+            let max = (HEAP_BASE + HEAP_SIZE as u64 - addr) as usize;
+            let take = remain.min(max);
+            let o = (addr - HEAP_BASE) as usize;
+            (&mut self.heap[o..o + take], take)
+        } else if addr >= ARENA_CIPHER && addr < ARENA_CIPHER + ARENA_SIZE as u64 {
+            let max = (ARENA_CIPHER + ARENA_SIZE as u64 - addr) as usize;
+            let take = remain.min(max);
+            let o = (addr - ARENA_CIPHER) as usize;
+            (&mut self.arena_cipher[o..o + take], take)
+        } else if addr >= ARENA_DERIVE && addr < ARENA_DERIVE + ARENA_SIZE as u64 {
+            let max = (ARENA_DERIVE + ARENA_SIZE as u64 - addr) as usize;
+            let take = remain.min(max);
+            let o = (addr - ARENA_DERIVE) as usize;
+            (&mut self.arena_derive[o..o + take], take)
+        } else if (TEB_BASE..TEB_BASE + 0x10000).contains(&addr) {
+            let max = (TEB_BASE + 0x10000 - addr) as usize;
+            let take = remain.min(max);
+            let o = (addr - TEB_BASE) as usize;
+            (&mut self.teb[o..o + take], take)
+        } else if addr >= ENV_BASE && addr < ENV_BASE + ENV_SIZE as u64 {
+            let max = (ENV_BASE + ENV_SIZE as u64 - addr) as usize;
+            let take = remain.min(max);
+            let o = (addr - ENV_BASE) as usize;
+            (&mut self.env[o..o + take], take)
+        } else {
+            return Err(format!("write unmapped {addr:#x} len {remain} at {:#x} rsp={:#x}", self.cur_rva, self.gpr[4]));
+        };
+        region.copy_from_slice(&src[..take]);
+        Ok(take)
+    }
+
+    #[inline(always)]
     fn read_u(&self, va: u64, size: u8) -> Result<u64, String> {
-        let mut b = [0u8; 8];
         let n = size as usize;
+        let mut b = [0u8; 8];
+        macro_rules! direct_read_u {
+            ($buf:expr, $base:expr, $len:expr) => {{
+                let base = $base;
+                let len = $len;
+                if va >= base && n as u64 <= len as u64 && va - base <= len as u64 - n as u64 {
+                    let o = (va - base) as usize;
+                    b[..n].copy_from_slice(&$buf[o..o + n]);
+                    return Ok(u64::from_le_bytes(b) & mask64(n));
+                }
+            }};
+        }
+        direct_read_u!(self.stack, STACK_BASE, STACK_SIZE);
+        direct_read_u!(self.data, DATA_BASE, DATA_SIZE);
+        direct_read_u!(self.image, IB, IMAGE_LEN);
+        direct_read_u!(self.arena_cipher, ARENA_CIPHER, ARENA_SIZE);
+        direct_read_u!(self.arena_derive, ARENA_DERIVE, ARENA_SIZE);
+        direct_read_u!(self.heap, HEAP_BASE, HEAP_SIZE);
+        direct_read_u!(self.teb, TEB_BASE, 0x10000u64);
+        direct_read_u!(self.env, ENV_BASE, ENV_SIZE);
         self.read_bytes(va, &mut b[..n])?;
         Ok(u64::from_le_bytes(b) & mask64(n))
     }
 
+    #[inline(always)]
     fn write_u(&mut self, va: u64, val: u64, size: u8) -> Result<(), String> {
         let b = val.to_le_bytes();
         let n = size as usize;
+        if self.track_dirty {
+            self.mark_dirty(va, n);
+        }
+        macro_rules! direct_write_u {
+            ($buf:expr, $base:expr, $len:expr) => {{
+                let base = $base;
+                let len = $len;
+                if va >= base && n as u64 <= len as u64 && va - base <= len as u64 - n as u64 {
+                    let o = (va - base) as usize;
+                    $buf[o..o + n].copy_from_slice(&b[..n]);
+                    return Ok(());
+                }
+            }};
+        }
+        direct_write_u!(self.stack, STACK_BASE, STACK_SIZE);
+        direct_write_u!(self.data, DATA_BASE, DATA_SIZE);
+        direct_write_u!(self.image, IB, IMAGE_LEN);
+        direct_write_u!(self.arena_cipher, ARENA_CIPHER, ARENA_SIZE);
+        direct_write_u!(self.arena_derive, ARENA_DERIVE, ARENA_SIZE);
+        direct_write_u!(self.heap, HEAP_BASE, HEAP_SIZE);
+        direct_write_u!(self.teb, TEB_BASE, 0x10000u64);
+        direct_write_u!(self.env, ENV_BASE, ENV_SIZE);
         self.write_bytes(va, &b[..n])
     }
 
@@ -642,13 +840,27 @@ impl WinVm {
         self.xmm[o.reg as usize]
     }
 
+    fn xmm_operand(&self, o: &Opnd, insn: &Insn) -> Result<[u64; 2], String> {
+        if o.kind == 2 {
+            Ok(self.xmm_read(o))
+        } else {
+            let a = self.ea(o, insn)?;
+            let mut b = [0u8; 16];
+            self.read_bytes(a, &mut b)?;
+            Ok([
+                u64::from_le_bytes(b[0..8].try_into().unwrap()),
+                u64::from_le_bytes(b[8..16].try_into().unwrap()),
+            ])
+        }
+    }
+
     fn xmm_write(&mut self, o: &Opnd, v: [u64; 2]) {
         self.xmm[o.reg as usize] = v;
     }
 
     fn ea(&self, o: &Opnd, insn: &Insn) -> Result<u64, String> {
         let mut addr = match o.reg {
-            0xFF | 0xFE | 0xFD => 0u64,
+            0xFD..=0xFF => 0u64,
             b => self.gpr[b as usize],
         };
         if o.idx != 0xFF {
@@ -794,7 +1006,7 @@ impl WinVm {
     }
 
     fn resolve_target(&self, va: u64) -> Result<Target, String> {
-        if va >= STUB_BASE && va < STUB_BASE + self.snap.stubs.len() as u64 * 4 && (va - STUB_BASE) % 4 == 0 {
+        if va >= STUB_BASE && va < STUB_BASE + self.snap.stubs.len() as u64 * 4 && (va - STUB_BASE).is_multiple_of(4) {
             let idx = ((va - STUB_BASE) / 4) as usize;
             return Ok(Target::Stub(self.snap.stubs[idx]));
         }
@@ -885,7 +1097,7 @@ impl WinVm {
             K_MEMCPY => {
                 let dst = self.gpr[1];
                 let src = self.gpr[2];
-                let n = self.gpr[8] as usize;
+                let n = bounded_len(self.gpr[8])?;
                 let mut buf = vec![0u8; n];
                 self.read_bytes(src, &mut buf)?;
                 self.write_bytes(dst, &buf)?;
@@ -895,7 +1107,7 @@ impl WinVm {
             K_MEMSET => {
                 let dst = self.gpr[1];
                 let val = (self.gpr[2] & 0xff) as u8;
-                let n = self.gpr[8] as usize;
+                let n = bounded_len(self.gpr[8])?;
                 let buf = vec![val; n];
                 self.write_bytes(dst, &buf)?;
                 self.gpr[0] = dst;
@@ -904,7 +1116,7 @@ impl WinVm {
             K_MEMCMP => {
                 let a = self.gpr[1];
                 let b = self.gpr[2];
-                let n = self.gpr[8] as usize;
+                let n = bounded_len(self.gpr[8])?;
                 let mut ba = vec![0u8; n];
                 let mut bb = vec![0u8; n];
                 self.read_bytes(a, &mut ba)?;
@@ -949,14 +1161,18 @@ impl WinVm {
             }
             K_MALLOC_WRAP | K_HEAPALLOC => {
                 let size = if kind == K_HEAPALLOC { self.gpr[8] } else { self.gpr[1] };
-                let align = if kind == K_HEAPALLOC { 16 } else { 16 };
-                let p = (self.heap_ptr + align - 1) & !(align - 1);
-                self.heap_ptr = p + size + 16;
-                if self.heap_ptr > HEAP_BASE + HEAP_SIZE as u64 {
+                let align = 16u64;
+                let p = self.heap_ptr.checked_add(align - 1).ok_or("heap overflow")? & !(align - 1);
+                let next = p
+                    .checked_add(size)
+                    .and_then(|end| end.checked_add(16))
+                    .ok_or("heap overflow")?;
+                if next > HEAP_BASE + HEAP_SIZE as u64 {
                     return Err("heap exhausted".into());
                 }
+                self.heap_ptr = next;
                 if kind == K_HEAPALLOC && (self.gpr[2] & 8) != 0 {
-                    let n = size as usize;
+                    let n = bounded_len(size)?;
                     let buf = vec![0u8; n];
                     self.write_bytes(p, &buf)?;
                 }
@@ -990,8 +1206,10 @@ impl WinVm {
             K_INTERLOCKED_PUSH | K_INTERLOCKED_FLUSH => self.gpr[0] = 0,
             K_TRYENTER_CS => self.gpr[0] = 1,
             K_RNG => {
+                // The record carries a random salt; zero fill is deterministic,
+                // reproduces the known live vectors, and init_state decodes it.
                 let dst = self.gpr[1];
-                let len = self.gpr[2] as usize;
+                let len = bounded_len(self.gpr[2])?;
                 let buf = vec![0u8; len];
                 self.write_bytes(dst, &buf)?;
                 self.gpr[0] = 0;
@@ -1069,11 +1287,12 @@ impl WinVm {
         let bits = w as u32 * 8;
         let m = mask64(w as usize);
         let aa = a & m;
-        let c = (count & 0x3f) as u32;
+        let mask = if bits == 64 { 0x3f } else { 0x1f };
+        let c = (count & mask) as u32;
         if c == 0 {
             return aa;
         }
-        let cf = match op {
+        match op {
             OP_SHL => {
                 let out = if c >= bits { 0 } else { (aa << c) & m };
                 let carry = if c <= bits { (aa >> (bits - c)) & 1 } else { 0 };
@@ -1121,11 +1340,11 @@ impl WinVm {
                 out
             }
             _ => aa,
-        };
-        cf
+        }
     }
 
     fn run_from(&mut self, start_idx: usize) -> Result<u64, String> {
+        let snap = std::sync::Arc::clone(&self.snap);
         let mut idx = start_idx;
         let mut steps: u64 = 0;
         loop {
@@ -1136,19 +1355,21 @@ impl WinVm {
             if steps > 500_000_000 {
                 return Err("instruction limit".into());
             }
-            let ins = self.snap.insns[idx];
+            let ins = &snap.insns[idx];
             self.cur_rva = ins.rva;
-            if ins.rva == 0x4de174 {
-                self.de174 = Some(De174 {
-                    frame: self.gpr[4].wrapping_sub(0x2b8),
-                    callsite: 0,
-                    snap: self.gpr,
-                });
-            }
-            if Self::catch_call_sites(ins.rva) {
-                if let Some(d) = self.de174.as_mut() {
-                    d.callsite = ins.rva;
-                    d.snap = self.gpr;
+            if ins.rva >= 0x4de174 && ins.rva < 0x4def07 {
+                if ins.rva == 0x4de174 {
+                    self.de174 = Some(De174 {
+                        frame: self.gpr[4].wrapping_sub(0x2b8),
+                        callsite: 0,
+                        snap: self.gpr,
+                    });
+                }
+                if Self::catch_call_sites(ins.rva) {
+                    if let Some(d) = self.de174.as_mut() {
+                        d.callsite = ins.rva;
+                        d.snap = self.gpr;
+                    }
                 }
             }
             let mut next_idx: Option<usize> = None;
@@ -1158,33 +1379,33 @@ impl WinVm {
                 }
                 OP_NOP => {}
                 OP_MOV => {
-                    let v = self.read_op(&ins.ops[1], &ins)?;
-                    self.write_op(&ins.ops[0], &ins, v)?;
+                    let v = self.read_op(&ins.ops[1], ins)?;
+                    self.write_op(&ins.ops[0], ins, v)?;
                 }
                 OP_MOVZX => {
-                    let v = self.read_op(&ins.ops[1], &ins)? & mask64(ins.ops[1].width as usize);
-                    self.write_op(&ins.ops[0], &ins, v)?;
+                    let v = self.read_op(&ins.ops[1], ins)? & mask64(ins.ops[1].width as usize);
+                    self.write_op(&ins.ops[0], ins, v)?;
                 }
                 OP_MOVSX => {
-                    let v = sign_extend(self.read_op(&ins.ops[1], &ins)?, ins.ops[1].width) as u64;
-                    self.write_op(&ins.ops[0], &ins, v)?;
+                    let v = sign_extend(self.read_op(&ins.ops[1], ins)?, ins.ops[1].width) as u64;
+                    self.write_op(&ins.ops[0], ins, v)?;
                 }
                 OP_LEA => {
                     let o = &ins.ops[1];
                     if o.kind != 3 {
                         return Err("lea non-mem".into());
                     }
-                    let a = self.ea(o, &ins)?;
-                    self.write_op(&ins.ops[0], &ins, a)?;
+                    let a = self.ea(o, ins)?;
+                    self.write_op(&ins.ops[0], ins, a)?;
                 }
                 OP_XCHG => {
-                    let a = self.read_op(&ins.ops[0], &ins)?;
-                    let b = self.read_op(&ins.ops[1], &ins)?;
-                    self.write_op(&ins.ops[0], &ins, b)?;
-                    self.write_op(&ins.ops[1], &ins, a)?;
+                    let a = self.read_op(&ins.ops[0], ins)?;
+                    let b = self.read_op(&ins.ops[1], ins)?;
+                    self.write_op(&ins.ops[0], ins, b)?;
+                    self.write_op(&ins.ops[1], ins, a)?;
                 }
                 OP_PUSH => {
-                    let v = self.read_op(&ins.ops[0], &ins)?;
+                    let v = self.read_op(&ins.ops[0], ins)?;
                     let w = if ins.ops[0].kind == 4 { 8u8 } else { ins.ops[0].width.max(1) };
                     if w < 8 {
                         let sp = self.gpr[4].wrapping_sub(w as u64);
@@ -1204,124 +1425,227 @@ impl WinVm {
                     } else {
                         v = self.pop()?;
                     }
-                    self.write_op(&ins.ops[0], &ins, v)?;
+                    self.write_op(&ins.ops[0], ins, v)?;
                 }
                 OP_PUSHFQ => self.push(self.rflags | 0x202)?,
                 OP_POPFQ => self.rflags = self.pop()?,
                 OP_ADD | OP_ADC | OP_SUB | OP_SBB | OP_AND | OP_OR | OP_XOR | OP_CMP | OP_TEST => {
-                    let a = self.read_op(&ins.ops[0], &ins)?;
-                    let b = self.read_op(&ins.ops[1], &ins)?;
-                    self.alu(ins.op, &ins, a, b, true, &ins.ops[0])?;
+                    let a = self.read_op(&ins.ops[0], ins)?;
+                    let b = self.read_op(&ins.ops[1], ins)?;
+                    self.alu(ins.op, ins, a, b, true, &ins.ops[0])?;
                 }
                 OP_INC | OP_DEC | OP_NEG | OP_NOT => {
-                    let a = self.read_op(&ins.ops[0], &ins)?;
-                    self.alu(ins.op, &ins, a, 0, true, &ins.ops[0])?;
+                    let a = self.read_op(&ins.ops[0], ins)?;
+                    self.alu(ins.op, ins, a, 0, true, &ins.ops[0])?;
                 }
                 OP_IMUL2 => {
-                    let a = self.read_op(&ins.ops[0], &ins)?;
-                    let b = self.read_op(&ins.ops[1], &ins)?;
+                    let a = self.read_op(&ins.ops[0], ins)?;
+                    let b = self.read_op(&ins.ops[1], ins)?;
                     let r = a.wrapping_mul(b);
-                    self.write_op(&ins.ops[0], &ins, r)?;
+                    self.write_op(&ins.ops[0], ins, r)?;
                     // flags: CF/OF iff sign extension overflow
                     let w = ins.width.max(1);
                     let m = mask64(w as usize);
                     let rr = r & m;
-                    let sa = sign_extend(a, w);
-                    let sb = sign_extend(b, w);
-                    let full = sa.wrapping_mul(sb);
-                    let over = full != sign_extend(rr, w);
+                    let full = (sign_extend(a, w) as i128).wrapping_mul(sign_extend(b, w) as i128);
+                    let over = full != sign_extend(rr, w) as i128;
                     self.set_flags(FL_CF | FL_OF, if over { FL_CF | FL_OF } else { 0 });
                     self.szp_flags(rr, w);
                 }
                 OP_IMUL3 => {
-                    let b = self.read_op(&ins.ops[1], &ins)?;
-                    let c = self.read_op(&ins.ops[2], &ins)?;
+                    let b = self.read_op(&ins.ops[1], ins)?;
+                    let c = self.read_op(&ins.ops[2], ins)?;
                     let r = b.wrapping_mul(c);
-                    self.write_op(&ins.ops[0], &ins, r)?;
+                    self.write_op(&ins.ops[0], ins, r)?;
                     let w = ins.width.max(1);
                     let m = mask64(w as usize);
                     let rr = r & m;
-                    let over = sign_extend(b, w).wrapping_mul(sign_extend(c, w)) != sign_extend(rr, w);
+                    let full = (sign_extend(b, w) as i128).wrapping_mul(sign_extend(c, w) as i128);
+                    let over = full != sign_extend(rr, w) as i128;
                     self.set_flags(FL_CF | FL_OF, if over { FL_CF | FL_OF } else { 0 });
                     self.szp_flags(rr, w);
                 }
                 OP_IMUL1 | OP_MUL1 => {
                     let w = ins.width.max(1) as u32;
-                    let a = if w == 8 { self.gpr[0] } else { self.gpr[0] & mask64(w as usize) };
-                    let b = self.read_op(&ins.ops[0], &ins)?;
-                    let (lo, hi) = if ins.op == OP_MUL1 {
-                        ((a as u128 * b as u128) as u64, ((a as u128 * b as u128) >> 64) as u64)
+                    let signed = ins.op == OP_IMUL1;
+                    let a = self.gpr[0] & mask64(w as usize);
+                    let b = self.read_op(&ins.ops[0], ins)? & mask64(w as usize);
+                    let (lo, hi, over) = if signed {
+                        match w {
+                            1 => {
+                                let p = (a as u8 as i8 as i16) * (b as u8 as i8 as i16);
+                                let u = p as u16 as u64;
+                                (u & 0xff, (u >> 8) & 0xff, p != (p as i8 as i16))
+                            }
+                            2 => {
+                                let p = (a as u16 as i16 as i32) * (b as u16 as i16 as i32);
+                                let u = p as u32 as u64;
+                                (u & 0xffff, (u >> 16) & 0xffff, p != (p as i16 as i32))
+                            }
+                            4 => {
+                                let p = (a as u32 as i32 as i64) * (b as u32 as i32 as i64);
+                                let u = p as u64;
+                                (u & 0xffff_ffff, u >> 32, p != (u as u32 as i32 as i64))
+                            }
+                            _ => {
+                                let p = (a as i64 as i128) * (b as i64 as i128);
+                                let u = p as u128;
+                                (u as u64, (u >> 64) as u64, p != (u as u64 as i64 as i128))
+                            }
+                        }
                     } else {
-                        let p = (sign_extend(a, w as u8) as i128).wrapping_mul(sign_extend(b, w as u8) as i128) as u128;
-                        (p as u64, (p >> 64) as u64)
+                        match w {
+                            1 => {
+                                let p = (a as u8 as u16) * (b as u8 as u16);
+                                (p as u64 & 0xff, (p >> 8) as u64, p > 0xff)
+                            }
+                            2 => {
+                                let p = (a as u16 as u32) * (b as u16 as u32);
+                                (p as u64 & 0xffff, (p >> 16) as u64, p > 0xffff)
+                            }
+                            4 => {
+                                let p = (a as u32 as u64) * (b as u32 as u64);
+                                (p & 0xffff_ffff, p >> 32, p > u32::MAX as u64)
+                            }
+                            _ => {
+                                let p = (a as u128) * (b as u128);
+                                (p as u64, (p >> 64) as u64, p > u64::MAX as u128)
+                            }
+                        }
                     };
-                    if w == 1 {
-                        self.gpr[0] = (self.gpr[0] & !0xffff) | ((lo & 0xff) as u64);
-                        self.gpr[3] = (self.gpr[3] & !0xff) | (((lo >> 8) & 0xff) as u64);
-                    } else if w == 2 {
-                        self.gpr[0] = (self.gpr[0] & !0xffff) | (lo & 0xffff);
-                        self.gpr[2] = (self.gpr[2] & !0xffff) | (hi & 0xffff);
-                    } else if w == 4 {
-                        self.gpr[0] = lo & 0xffff_ffff;
-                        self.gpr[2] = hi & 0xffff_ffff;
-                    } else {
-                        self.gpr[0] = lo;
-                        self.gpr[2] = hi;
+                    match w {
+                        1 => {
+                            self.gpr[0] = (self.gpr[0] & !0xffff)
+                                | ((lo & 0xff) | ((hi & 0xff) << 8));
+                        }
+                        2 => {
+                            self.gpr[0] = (self.gpr[0] & !0xffff) | (lo & 0xffff);
+                            self.gpr[2] = (self.gpr[2] & !0xffff) | (hi & 0xffff);
+                        }
+                        4 => {
+                            self.gpr[0] = lo & 0xffff_ffff;
+                            self.gpr[2] = hi & 0xffff_ffff;
+                        }
+                        _ => {
+                            self.gpr[0] = lo;
+                            self.gpr[2] = hi;
+                        }
                     }
-                    let over = hi != 0;
                     self.set_flags(FL_CF | FL_OF, if over { FL_CF | FL_OF } else { 0 });
                     self.szp_flags(lo, w as u8);
                 }
                 OP_DIV1 | OP_IDIV1 => {
                     let w = ins.width.max(1);
-                    let b = self.read_op(&ins.ops[0], &ins)?;
+                    let b = self.read_op(&ins.ops[0], ins)? & mask64(w as usize);
                     if b == 0 {
                         return Err("divide by zero".into());
                     }
-                    if w == 4 {
-                        let num = ((self.gpr[2] & 0xffff_ffff) << 32) | (self.gpr[0] & 0xffff_ffff);
-                        if ins.op == OP_DIV1 {
-                            let q = num / b;
-                            let r = num % b;
-                            self.gpr[0] = q & 0xffff_ffff;
-                            self.gpr[2] = r & 0xffff_ffff;
-                        } else {
-                            let sn = num as i64;
-                            let sb = sign_extend(b, 4) as i64;
-                            self.gpr[0] = (sn / sb) as u64 & 0xffff_ffff;
-                            self.gpr[2] = (sn % sb) as u64 & 0xffff_ffff;
+                    let overflow = || Err("divide overflow".to_string());
+                    match (ins.op == OP_DIV1, w) {
+                        (true, 1) => {
+                            let num = (self.gpr[0] & 0xffff) as u32;
+                            let den = b as u8 as u32;
+                            let (q, r) = (num / den, num % den);
+                            if q > 0xff {
+                                return overflow();
+                            }
+                            self.gpr[0] = (self.gpr[0] & !0xffff) | (q as u64) | ((r as u64) << 8);
                         }
-                    } else {
-                        let sn = ((self.gpr[2] as u128) << 64) | self.gpr[0] as u128;
-                        if ins.op == OP_DIV1 {
-                            let q = (sn / b as u128) as u64;
-                            let r = (sn % b as u128) as u64;
+                        (true, 2) => {
+                            let num = (((self.gpr[2] & 0xffff) << 16) | (self.gpr[0] & 0xffff)) as u32;
+                            let den = b as u16 as u32;
+                            let (q, r) = (num / den, num % den);
+                            if q > 0xffff {
+                                return overflow();
+                            }
+                            self.gpr[0] = (self.gpr[0] & !0xffff) | q as u64;
+                            self.gpr[2] = (self.gpr[2] & !0xffff) | r as u64;
+                        }
+                        (true, 4) => {
+                            let num = ((self.gpr[2] & 0xffff_ffff) << 32)
+                                | (self.gpr[0] & 0xffff_ffff);
+                            let den = b as u32 as u64;
+                            let (q, r) = (num / den, num % den);
+                            if q > u32::MAX as u64 {
+                                return overflow();
+                            }
                             self.gpr[0] = q;
                             self.gpr[2] = r;
-                        } else {
-                            let sb = sign_extend(b, 8) as i128;
-                            let sq = (sn as i128) / sb;
-                            let sr = (sn as i128) % sb;
-                            self.gpr[0] = sq as u64;
-                            self.gpr[2] = sr as u64;
+                        }
+                        (true, _) => {
+                            let num = ((self.gpr[2] as u128) << 64) | self.gpr[0] as u128;
+                            let den = b as u128;
+                            let (q, r) = (num / den, num % den);
+                            if q > u64::MAX as u128 {
+                                return overflow();
+                            }
+                            self.gpr[0] = q as u64;
+                            self.gpr[2] = r as u64;
+                        }
+                        (false, 1) => {
+                            let num = (self.gpr[0] & 0xffff) as i16 as i32;
+                            let den = b as u8 as i8 as i32;
+                            let (q, r) = (num / den, num % den);
+                            if q < i8::MIN as i32 || q > i8::MAX as i32 {
+                                return overflow();
+                            }
+                            self.gpr[0] = (self.gpr[0] & !0xffff)
+                                | ((q as u8 as u64) | ((r as u8 as u64) << 8));
+                        }
+                        (false, 2) => {
+                            let num = (((((self.gpr[2] & 0xffff) << 16) | (self.gpr[0] & 0xffff)) as u32)
+                                as i32) as i64;
+                            let den = (b as u16 as i16) as i64;
+                            let (q, r) = (num / den, num % den);
+                            if q < i16::MIN as i64 || q > i16::MAX as i64 {
+                                return overflow();
+                            }
+                            self.gpr[0] = (self.gpr[0] & !0xffff) | (q as u16 as u64);
+                            self.gpr[2] = (self.gpr[2] & !0xffff) | (r as u16 as u64);
+                        }
+                        (false, 4) => {
+                            let num = ((((self.gpr[2] & 0xffff_ffff) << 32)
+                                | (self.gpr[0] & 0xffff_ffff)) as i64)
+                                as i128;
+                            let den = (b as u32 as i32) as i128;
+                            let (q, r) = (num / den, num % den);
+                            if q < i32::MIN as i128 || q > i32::MAX as i128 {
+                                return overflow();
+                            }
+                            self.gpr[0] = q as u32 as u64;
+                            self.gpr[2] = r as u32 as u64;
+                        }
+                        (false, _) => {
+                            let num = (((self.gpr[2] as u128) << 64) | self.gpr[0] as u128)
+                                as i128;
+                            let den = b as i64 as i128;
+                            if num == i128::MIN && den == -1 {
+                                return overflow();
+                            }
+                            let (q, r) = (num / den, num % den);
+                            if q < i64::MIN as i128 || q > i64::MAX as i128 {
+                                return overflow();
+                            }
+                            self.gpr[0] = q as u64;
+                            self.gpr[2] = r as u64;
                         }
                     }
                 }
                 OP_SHL | OP_SHR | OP_SAR | OP_ROL | OP_ROR => {
-                    let a = self.read_op(&ins.ops[0], &ins)?;
-                    let c = self.read_op(&ins.ops[1], &ins)?;
+                    let a = self.read_op(&ins.ops[0], ins)?;
+                    let c = self.read_op(&ins.ops[1], ins)?;
                     let r = self.shift_rotate(ins.op, a, c, ins.width.max(1));
-                    self.write_op(&ins.ops[0], &ins, r)?;
+                    self.write_op(&ins.ops[0], ins, r)?;
                 }
                 OP_BT | OP_BTS | OP_BTR | OP_BTC => {
-                    let a = self.read_op(&ins.ops[0], &ins)?;
-                    let bit = self.read_op(&ins.ops[1], &ins)?;
+                    let a = self.read_op(&ins.ops[0], ins)?;
+                    let bit = self.read_op(&ins.ops[1], ins)?;
                     let w = ins.width.max(1);
                     let bits = w as u32 * 8;
                     let bitpos = if ins.ops[1].kind == 4 {
-                        (bit as i64 % bits as i64) as u32
+                        (bit as i64).rem_euclid(bits as i64) as u32
                     } else {
-                        bit as u32 % bits
+                        (bit as u32) % bits
                     };
                     let v = (a >> bitpos) & 1;
                     self.set_flags(FL_CF, if v != 0 { FL_CF } else { 0 });
@@ -1334,27 +1658,33 @@ impl WinVm {
                         } else {
                             r ^= 1u64 << bitpos;
                         }
-                        self.write_op(&ins.ops[0], &ins, r)?;
+                        self.write_op(&ins.ops[0], ins, r)?;
                     }
                 }
                 OP_XADD => {
-                    let a = self.read_op(&ins.ops[0], &ins)?;
-                    let b = self.read_op(&ins.ops[1], &ins)?;
+                    let a = self.read_op(&ins.ops[0], ins)?;
+                    let b = self.read_op(&ins.ops[1], ins)?;
                     let r = a.wrapping_add(b) & mask64(ins.width as usize);
-                    self.write_op(&ins.ops[0], &ins, r)?;
-                    self.write_op(&ins.ops[1], &ins, a)?;
+                    self.write_op(&ins.ops[0], ins, r)?;
+                    self.write_op(&ins.ops[1], ins, a)?;
                     self.flags_add(a, b, 0, ins.width.max(1), false);
                 }
                 OP_CMPXCHG => {
-                    let a = self.read_op(&ins.ops[0], &ins)?;
-                    let b = self.read_op(&ins.ops[1], &ins)?;
+                    let a = self.read_op(&ins.ops[0], ins)?;
+                    let b = self.read_op(&ins.ops[1], ins)?;
                     let w = ins.width.max(1);
                     let acc = self.gpr[0] & mask64(w as usize);
                     self.flags_sub(acc, a, 0, w, false);
                     if acc == (a & mask64(w as usize)) {
-                        self.write_op(&ins.ops[0], &ins, b)?;
+                        self.write_op(&ins.ops[0], ins, b)?;
                     } else {
-                        self.gpr[0] = (self.gpr[0] & !mask64(w as usize)) | (a & mask64(w as usize));
+                        self.gpr[0] = match w {
+                            4 => a & 0xffff_ffff,
+                            8 => a,
+                            _ => {
+                                (self.gpr[0] & !mask64(w as usize)) | (a & mask64(w as usize))
+                            }
+                        };
                     }
                 }
                 OP_JMP => {
@@ -1374,7 +1704,7 @@ impl WinVm {
                             }
                         }
                     } else {
-                        let va = self.read_op(&ins.ops[0], &ins)?;
+                        let va = self.read_op(&ins.ops[0], ins)?;
                         match self.resolve_target(va)? {
                             Target::Index(i) => next_idx = Some(i),
                             Target::Stub(k) => {
@@ -1403,7 +1733,7 @@ impl WinVm {
                             }
                         }
                     } else {
-                        let va = self.read_op(&ins.ops[0], &ins)?;
+                        let va = self.read_op(&ins.ops[0], ins)?;
                         if self.capture_addr != 0 && va == self.capture_addr {
                             if self.gpr[1] != self.capture_obj
                                 || self.gpr[8] != self.capture_field2
@@ -1461,7 +1791,7 @@ impl WinVm {
                             next_idx = Some(ins.target as usize);
                         }
                     } else {
-                        let va = self.read_op(&ins.ops[0], &ins)?;
+                        let va = self.read_op(&ins.ops[0], ins)?;
                         if self.cond_true(ins.cond) {
                             match self.resolve_target(va)? {
                                 Target::Index(i) => next_idx = Some(i),
@@ -1471,21 +1801,21 @@ impl WinVm {
                     }
                 }
                 OP_CMOV => {
-                    let v = self.read_op(&ins.ops[1], &ins)?;
+                    let v = self.read_op(&ins.ops[1], ins)?;
                     if self.cond_true(ins.cond) {
-                        self.write_op(&ins.ops[0], &ins, v)?;
+                        self.write_op(&ins.ops[0], ins, v)?;
                     }
                 }
                 OP_SETCC => {
                     let v = if self.cond_true(ins.cond) { 1 } else { 0 };
-                    self.write_op(&ins.ops[0], &ins, v)?;
+                    self.write_op(&ins.ops[0], ins, v)?;
                 }
                 OP_CDQE => {
                     self.gpr[0] = (self.gpr[0] as u32 as i32 as i64) as u64;
                 }
                 OP_CDQ => {
                     let s = (self.gpr[0] as u32 as i32) >> 31;
-                    self.gpr[2] = (self.gpr[2] & !0xffff_ffff) | ((s as u32) as u64);
+                    self.gpr[2] = (s as u32) as u64;
                 }
                 OP_CQO => {
                     let s = (self.gpr[0] as i64) >> 63;
@@ -1498,20 +1828,20 @@ impl WinVm {
                         let v = self.xmm_read(src);
                         self.xmm_write(dst, v);
                     } else if src.kind == 3 {
-                        let a = self.ea(src, &ins)?;
+                        let a = self.ea(src, ins)?;
                         let mut b = [0u8; 16];
                         self.read_bytes(a, &mut b)?;
                         self.xmm_write(dst, [u64::from_le_bytes(b[0..8].try_into().unwrap()), u64::from_le_bytes(b[8..16].try_into().unwrap())]);
                     } else if dst.kind == 3 {
-                        let a = self.ea(dst, &ins)?;
+                        let a = self.ea(dst, ins)?;
                         let v = self.xmm_read(src);
                         let mut b = [0u8; 16];
                         b[0..8].copy_from_slice(&v[0].to_le_bytes());
                         b[8..16].copy_from_slice(&v[1].to_le_bytes());
                         self.write_bytes(a, &b)?;
                     } else {
-                        let v = self.read_op(src, &ins)?;
-                        self.write_op(dst, &ins, v)?;
+                        let v = self.read_op(src, ins)?;
+                        self.write_op(dst, ins, v)?;
                     }
                 }
                 OP_MOVQ => {
@@ -1522,47 +1852,51 @@ impl WinVm {
                         self.xmm_write(d, v);
                     } else if s.kind == 2 && d.kind != 2 {
                         let v = self.xmm_read(s)[0];
-                        self.write_op(d, &ins, v)?;
+                        self.write_op(d, ins, v)?;
                     } else if d.kind == 2 {
-                        let v = self.read_op(s, &ins)?;
+                        let v = self.read_op(s, ins)?;
                         self.xmm_write(d, [v, 0]);
                     } else {
-                        let v = self.read_op(s, &ins)?;
-                        self.write_op(d, &ins, v)?;
+                        let v = self.read_op(s, ins)?;
+                        self.write_op(d, ins, v)?;
                     }
                 }
                 OP_MOVD => {
                     let s = &ins.ops[1];
                     let d = &ins.ops[0];
                     if d.kind == 2 {
-                        let v = self.read_op(s, &ins)? & 0xffff_ffff;
+                        let v = self.read_op(s, ins)? & 0xffff_ffff;
                         self.xmm_write(d, [v, 0]);
                     } else {
                         let v = self.xmm_read(s)[0] & 0xffff_ffff;
-                        self.write_op(d, &ins, v)?;
+                        self.write_op(d, ins, v)?;
                     }
                 }
                 OP_MOVSS => {
                     let s = &ins.ops[1];
                     let d = &ins.ops[0];
                     if d.kind == 2 {
-                        let low = if s.kind == 2 { self.xmm_read(s)[0] & 0xffff_ffff } else { self.read_op(s, &ins)? & 0xffff_ffff };
-                        let old = self.xmm_read(d);
                         if s.kind == 2 {
-                            self.xmm_write(d, [low, old[1]]);
+                            let src = self.xmm_read(s)[0] & 0xffff_ffff;
+                            let old = self.xmm_read(d);
+                            self.xmm_write(
+                                d,
+                                [(old[0] & 0xffff_ffff_0000_0000) | src, old[1]],
+                            );
                         } else {
+                            let low = self.read_op(s, ins)? & 0xffff_ffff;
                             self.xmm_write(d, [low, 0]);
                         }
                     } else {
                         let low = self.xmm_read(s)[0] & 0xffff_ffff;
-                        self.write_op(d, &ins, low)?;
+                        self.write_op(d, ins, low)?;
                     }
                 }
                 OP_MOVSD => {
                     let s = &ins.ops[1];
                     let d = &ins.ops[0];
                     if d.kind == 2 {
-                        let low = if s.kind == 2 { self.xmm_read(s)[0] } else { self.read_op(s, &ins)? };
+                        let low = if s.kind == 2 { self.xmm_read(s)[0] } else { self.read_op(s, ins)? };
                         let old = self.xmm_read(d);
                         if s.kind == 2 {
                             self.xmm_write(d, [low, old[1]]);
@@ -1571,12 +1905,15 @@ impl WinVm {
                         }
                     } else {
                         let low = self.xmm_read(s)[0];
-                        self.write_op(d, &ins, low)?;
+                        self.write_op(d, ins, low)?;
                     }
                 }
                 OP_XORPS => {
+                    if ins.ops[0].kind != 2 {
+                        return Err("xorps destination is not an xmm register".into());
+                    }
                     let a = self.xmm_read(&ins.ops[0]);
-                    let b = self.xmm_read(&ins.ops[1]);
+                    let b = self.xmm_operand(&ins.ops[1], ins)?;
                     self.xmm_write(&ins.ops[0], [a[0] ^ b[0], a[1] ^ b[1]]);
                 }
                 OP_PSRLDQ => {
@@ -1593,7 +1930,7 @@ impl WinVm {
                 }
                 OP_ADDSS | OP_SUBSS | OP_MULSS | OP_DIVSS | OP_MINSS | OP_MAXSS => {
                     let a = f32::from_bits(self.xmm_read(&ins.ops[0])[0] as u32);
-                    let b = if ins.ops[1].kind == 2 { f32::from_bits(self.xmm_read(&ins.ops[1])[0] as u32) } else { f32::from_bits(self.read_op(&ins.ops[1], &ins)? as u32) };
+                    let b = if ins.ops[1].kind == 2 { f32::from_bits(self.xmm_read(&ins.ops[1])[0] as u32) } else { f32::from_bits(self.read_op(&ins.ops[1], ins)? as u32) };
                     let r = match ins.op {
                         OP_ADDSS => a + b,
                         OP_SUBSS => a - b,
@@ -1608,7 +1945,7 @@ impl WinVm {
                 }
                 OP_COMISS => {
                     let a = f32::from_bits(self.xmm_read(&ins.ops[0])[0] as u32);
-                    let b = if ins.ops[1].kind == 2 { f32::from_bits(self.xmm_read(&ins.ops[1])[0] as u32) } else { f32::from_bits(self.read_op(&ins.ops[1], &ins)? as u32) };
+                    let b = if ins.ops[1].kind == 2 { f32::from_bits(self.xmm_read(&ins.ops[1])[0] as u32) } else { f32::from_bits(self.read_op(&ins.ops[1], ins)? as u32) };
                     self.set_flags(FL_CF | FL_PF | FL_ZF | FL_OF | FL_SF | FL_AF, 0);
                     if a.is_nan() || b.is_nan() {
                         self.set_flags(FL_CF | FL_PF | FL_ZF, FL_CF | FL_PF | FL_ZF);
@@ -1620,14 +1957,14 @@ impl WinVm {
                     }
                 }
                 OP_CVTSI2SS => {
-                    let v = self.read_op(&ins.ops[1], &ins)?;
+                    let v = self.read_op(&ins.ops[1], ins)?;
                     let w = ins.ops[1].width.max(1);
                     let f = if ins.ops[1].kind == 2 { 0.0 } else if w <= 4 { sign_extend(v, 4) as f32 } else { v as i64 as f32 };
                     let old = self.xmm_read(&ins.ops[0]);
                     self.xmm_write(&ins.ops[0], [(old[0] & !0xffff_ffff) | f.to_bits() as u64, old[1]]);
                 }
                 OP_CVTDQ2PS => {
-                    let src = if ins.ops[1].kind == 2 { self.xmm_read(&ins.ops[1]) } else { let a = self.ea(&ins.ops[1], &ins)?; let mut b = [0u8; 16]; self.read_bytes(a, &mut b)?; [u64::from_le_bytes(b[0..8].try_into().unwrap()), u64::from_le_bytes(b[8..16].try_into().unwrap())] };
+                    let src = if ins.ops[1].kind == 2 { self.xmm_read(&ins.ops[1]) } else { let a = self.ea(&ins.ops[1], ins)?; let mut b = [0u8; 16]; self.read_bytes(a, &mut b)?; [u64::from_le_bytes(b[0..8].try_into().unwrap()), u64::from_le_bytes(b[8..16].try_into().unwrap())] };
                     let mut out = [0u8; 16];
                     for i in 0..4 {
                         let word = if i < 2 { (src[0] >> (i * 32)) as u32 } else { (src[1] >> ((i - 2) * 32)) as u32 };
@@ -1637,9 +1974,27 @@ impl WinVm {
                     self.xmm_write(&ins.ops[0], [u64::from_le_bytes(out[0..8].try_into().unwrap()), u64::from_le_bytes(out[8..16].try_into().unwrap())]);
                 }
                 OP_CVTTSS2SI => {
-                    let f = if ins.ops[1].kind == 2 { f32::from_bits(self.xmm_read(&ins.ops[1])[0] as u32) } else { f32::from_bits(self.read_op(&ins.ops[1], &ins)? as u32) };
-                    let v = f.trunc() as i64 as u64;
-                    self.write_op(&ins.ops[0], &ins, v)?;
+                    let f = if ins.ops[1].kind == 2 {
+                        f32::from_bits(self.xmm_read(&ins.ops[1])[0] as u32)
+                    } else {
+                        f32::from_bits(self.read_op(&ins.ops[1], ins)? as u32)
+                    };
+                    let t = f.trunc();
+                    let w = ins.ops[0].width.max(1);
+                    let v = if !t.is_finite() {
+                        if w <= 4 { 0x8000_0000 } else { 0x8000_0000_0000_0000 }
+                    } else if w <= 4 {
+                        if t < i32::MIN as f32 || t >= 2147483648.0 {
+                            0x8000_0000
+                        } else {
+                            (t as i32 as u32) as u64
+                        }
+                    } else if t < i64::MIN as f32 || t >= i64::MAX as f32 {
+                        0x8000_0000_0000_0000
+                    } else {
+                        t as i64 as u64
+                    };
+                    self.write_op(&ins.ops[0], ins, v)?;
                 }
                 OP_STC => self.set_flags(FL_CF, FL_CF),
                 OP_CLC => self.set_flags(FL_CF, 0),
@@ -1677,11 +2032,12 @@ impl WinVm {
                                 let b = self.read_u(self.gpr[7], w as u8)?;
                                 self.flags_sub(a, b, 0, w as u8, false);
                                 self.gpr[7] = self.gpr[7].wrapping_add((step * w as i64) as u64);
-                                if self.cond_true(4) { // repe
-                                    count -= 1;
-                                    self.gpr[1] = count;
-                                    continue;
+                                count -= 1;
+                                self.gpr[1] = count;
+                                if !self.cond_true(4) {
+                                    break;
                                 }
+                                continue;
                             }
                             _ => {}
                         }
@@ -1735,6 +2091,15 @@ impl Target {
     }
 }
 
+const MAX_STUB_TRANSFER: u64 = 64 * 1024 * 1024;
+
+fn bounded_len(n: u64) -> Result<usize, String> {
+    if n > MAX_STUB_TRANSFER {
+        return Err("stub allocation too large".into());
+    }
+    Ok(n as usize)
+}
+
 fn parity(v: u8) -> bool {
     (v.count_ones() & 1) == 0
 }
@@ -1761,55 +2126,88 @@ fn sign_extend(v: u64, width: u8) -> i64 {
     }
 }
 
-pub fn derive_record(field1: &[u8; 16], field2: &[u8; 4]) -> Result<[u8; 28], String> {
-    let mut vm = WinVm::new()?;
-    // Fake callback object: callback pointer at +0x28 -> special sentinel address
-    let fake = DATA_BASE + 0x10000;
-    let f1 = DATA_BASE + 0x18000;
-    let f2 = DATA_BASE + 0x18040;
-    let mut obj = vec![0u8; 0x200];
-    // callback pointer is not called directly by lifted code because we intercept
-    // its call below; use a unique stub value outside the image.
-    let cb_va: u64 = 0xdeadbeef;
-    obj[0x28..0x30].copy_from_slice(&cb_va.to_le_bytes());
-    vm.write_bytes(fake, &obj)?;
-    vm.write_bytes(f1, field1)?;
-    vm.write_bytes(f2, field2)?;
-    vm.capture_addr = cb_va;
-    vm.capture_obj = fake + 0x10;
-    vm.capture_field2 = f2;
-    vm.invoke(0x4e1f4c, &[fake, f1, f2, 0])?;
-    vm.captured.ok_or_else(|| "derive callback was not invoked".into())
+impl WinVm {
+    fn reuse_derive(&mut self, field1: &[u8; 16], field2: &[u8; 4]) -> Result<[u8; 28], String> {
+        let fake = DATA_BASE + 0x10000;
+        let f1 = DATA_BASE + 0x18000;
+        let f2 = DATA_BASE + 0x18040;
+        let mut obj = vec![0u8; 0x200];
+        let cb_va: u64 = 0xdeadbeef;
+        obj[0x28..0x30].copy_from_slice(&cb_va.to_le_bytes());
+        self.write_bytes(fake, &obj)?;
+        self.write_bytes(f1, field1)?;
+        self.write_bytes(f2, field2)?;
+        self.capture_addr = cb_va;
+        self.capture_obj = fake + 0x10;
+        self.capture_field2 = f2;
+        self.invoke(0x4e1f4c, &[fake, f1, f2, 0])?;
+        self.captured
+            .ok_or_else(|| "derive callback was not invoked".to_string())
+    }
+
+    fn reuse_init(&mut self, record: &[u8; 28]) -> Result<[u8; 0x2e8], String> {
+        let state_va = DATA_BASE + 0x10000;
+        let rec_va = DATA_BASE + 0x10300;
+        let out4_va = DATA_BASE + 0x10400;
+        self.write_bytes(state_va, &[0u8; 0x2e8])?;
+        self.write_bytes(rec_va, record)?;
+        self.write_bytes(out4_va, &[0u8; 4])?;
+        self.invoke(0xe6bc10, &[state_va, rec_va, out4_va])?;
+        let mut st = [0u8; 0x2e8];
+        self.read_bytes(state_va, &mut st)?;
+        Ok(st)
+    }
+
+    fn reuse_seek(&mut self, state: &mut [u8; 0x2e8], block: u64) -> Result<(), String> {
+        if block > u32::MAX as u64 {
+            return Err("PlayPlay block index is out of range".into());
+        }
+        let state_va = DATA_BASE + 0x10000;
+        self.write_bytes(state_va, state)?;
+        self.invoke(0xe6bd44, &[state_va, block])?;
+        self.read_bytes(state_va, state)?;
+        Ok(())
+    }
+
+    fn reuse_reseed(&mut self, state: &mut [u8; 0x2e8]) -> Result<(), String> {
+        let state_va = DATA_BASE + 0x10000;
+        self.write_bytes(state_va, state)?;
+        self.invoke(0xe6baf4, &[state_va, state_va])?;
+        self.read_bytes(state_va, state)?;
+        Ok(())
+    }
 }
 
-pub fn init_state(record: &[u8; 28]) -> Result<[u8; 0x2e8], String> {
-    let mut vm = WinVm::new()?;
-    let state_va = DATA_BASE + 0x10000;
-    let rec_va = DATA_BASE + 0x10300;
-    let out4_va = DATA_BASE + 0x10400;
-    vm.write_bytes(state_va, &[0u8; 0x2e8])?;
-    vm.write_bytes(rec_va, record)?;
-    vm.write_bytes(out4_va, &[0u8; 4])?;
-    vm.invoke(0xe6bc10, &[state_va, rec_va, out4_va])?;
-    let mut st = [0u8; 0x2e8];
-    vm.read_bytes(state_va, &mut st)?;
-    Ok(st)
+fn with_vm<T>(f: impl FnOnce(&mut WinVm) -> Result<T, String>) -> Result<T, String> {
+    static VM_POOL: Mutex<Option<WinVm>> = Mutex::new(None);
+    let mut slot = VM_POOL.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        let mut vm = WinVm::new()?;
+        vm.enable_reuse();
+        *slot = Some(vm);
+    }
+    let vm = slot.as_mut().unwrap();
+    // Also restores state if a previous call unwound mid-operation.
+    vm.reset_reuse();
+    let result = f(vm);
+    vm.reset_reuse();
+    result
 }
 
-pub fn seek_state(state: &mut [u8; 0x2e8], block: u64) -> Result<(), String> {
-    let mut vm = WinVm::new()?;
-    let state_va = DATA_BASE + 0x10000;
-    vm.write_bytes(state_va, state)?;
-    vm.invoke(0xe6bd44, &[state_va, block])?;
-    vm.read_bytes(state_va, state)?;
-    Ok(())
+pub(crate) fn derive_record(field1: &[u8; 16], field2: &[u8; 4]) -> Result<[u8; 28], String> {
+    with_vm(|vm| vm.reuse_derive(field1, field2))
 }
 
-pub fn reseed_state(state: &mut [u8; 0x2e8]) -> Result<(), String> {
-    let mut vm = WinVm::new()?;
-    let state_va = DATA_BASE + 0x10000;
-    vm.write_bytes(state_va, state)?;
-    vm.invoke(0xe6baf4, &[state_va, state_va])?;
-    vm.read_bytes(state_va, state)?;
-    Ok(())
+pub(crate) fn init_state(record: &[u8; 28]) -> Result<[u8; 0x2e8], String> {
+    with_vm(|vm| vm.reuse_init(record))
 }
+
+pub(crate) fn seek_state(state: &mut [u8; 0x2e8], block: u64) -> Result<(), String> {
+    with_vm(|vm| vm.reuse_seek(state, block))
+}
+
+pub(crate) fn reseed_state(state: &mut [u8; 0x2e8]) -> Result<(), String> {
+    with_vm(|vm| vm.reuse_reseed(state))
+}
+
+

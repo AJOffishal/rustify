@@ -28,6 +28,16 @@ class LicensingTests(unittest.TestCase):
         self.assertIn("LICENSES/PlayPlay-NOTICE.md", names)
         self.assertFalse(any(name.startswith("LICENSES/SpotiRip-") for name in names))
 
+    def test_playplay_notice_matches_assets(self):
+        notice = lic.content(lic.DOC / "LICENSES/PlayPlay-NOTICE.md")
+        self.assertEqual(
+            notice,
+            lic.content(lic.ROOT / "crates/rustify-core/src/playplay/data/NOTICE.md"),
+        )
+        for name in ("win_playplay.bin", "win_tables.bin"):
+            asset = lic.ROOT / "crates/rustify-core/src/playplay/data" / name
+            self.assertIn(f"`data/{name}`: `{lic.digest(asset)}`", notice)
+
     def test_package_versions_match(self):
         lic.check_versions()
         with patch.object(lic, "VERSION", "0.0.0-invalid"):
