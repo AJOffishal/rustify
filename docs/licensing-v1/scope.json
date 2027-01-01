@@ -98,9 +98,9 @@
     },
     {
       "path": "RELEASE_NOTES.md",
-      "blob": "aaee52051bc69e23cd00c8c3262ae18624509cd6",
+      "blob": "a28fd3f1b68397ff8ab5d90a80bc64555e1b2039",
       "status": "mit",
-      "description": "Removed the noncommercial SpotiRip resource claim from the 0.2.4 notes. MIT for original project documentation under the maintainer’s instructions.",
+      "description": "0.2.4 release notes updated with the new PlayPlay engine, decryption speedups and local PlayPlay resource notice. MIT for original project documentation under the maintainer’s instructions.",
       "holder": "Rustify contributors"
     },
     {
