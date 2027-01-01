@@ -47,6 +47,7 @@ pub fn acquire(handoff: bool, background: bool) -> Start {
             if ended || !imp::end_hanging() {
                 return Start::Existing;
             }
+            rust_glass::trace("THE OPEN COPY of Rustify answered nothing for ten seconds");
             ended = true;
             deadline = Instant::now() + Duration::from_secs(4);
         }
