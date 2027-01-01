@@ -1,9 +1,10 @@
 use crate::auth::AuthSession;
 use crate::error::SpotifyError;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, RANGE, USER_AGENT};
+use reqwest::header::{ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, RANGE, USER_AGENT};
 use reqwest::Method;
 use serde_json::Value;
 use rustify_proto::USER_AGENT as SPOTIFY_UA;
+use std::io::Read;
 
 pub const SPOTIFY_DESKTOP_VERSION: &str = rustify_proto::DESKTOP_VERSION;
 pub const SPOTIFY_USER_AGENT: &str = SPOTIFY_UA;
@@ -73,6 +74,8 @@ impl ApiClient {
     where
         F: Fn(&str) -> reqwest::RequestBuilder,
     {
+        // Compressed, a long list is only a fraction of its size.
+        let build = |token: &str| build(token).header(ACCEPT_ENCODING, "gzip");
         let token = self.bearer().await?;
         let resp = build(&token).send().await?;
         if resp.status().as_u16() == 401 {
@@ -274,33 +277,72 @@ async fn decode_json(resp: reqwest::Response) -> Result<Value, SpotifyError> {
 
 async fn decode_bytes(resp: reqwest::Response) -> Result<Vec<u8>, SpotifyError> {
     let status = resp.status().as_u16();
+    let zipped = resp.headers().get(CONTENT_ENCODING).is_some_and(|encoding| encoding == "gzip");
     let bytes = resp.bytes().await?;
+    let bytes = if zipped { unzip(&bytes) } else { Ok(bytes.to_vec()) };
     if !(200..300).contains(&status) {
-        let body = String::from_utf8_lossy(&bytes).to_string();
+        let body = String::from_utf8_lossy(&bytes.unwrap_or_default()).to_string();
         return Err(SpotifyError::Status { status, body });
     }
-    Ok(bytes.to_vec())
+    Ok(bytes?)
+}
+
+fn unzip(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut plain = Vec::new();
+    if !bytes.is_empty() {
+        flate2::read::GzDecoder::new(bytes).read_to_end(&mut plain)?;
+    }
+    Ok(plain)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::Write;
 
-    #[tokio::test]
-    async fn spotify_is_asked_for_the_language_of_the_app() {
+    /// Answers one request with `head` and `body`, and returns what was asked.
+    fn serve_once(head: &str, body: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
+        let head = format!("HTTP/1.1 {head}content-length: {}\r\nconnection: close\r\n\r\n", body.len());
         let server = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let mut buf = [0; 4096];
             let n = s.read(&mut buf).unwrap();
-            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").unwrap();
+            s.write_all(head.as_bytes()).unwrap();
+            s.write_all(&body).unwrap();
             String::from_utf8_lossy(&buf[..n]).to_lowercase()
         });
+        (url, server)
+    }
+
+    fn zipped(text: &str) -> Vec<u8> {
+        let mut zip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        zip.write_all(text.as_bytes()).unwrap();
+        zip.finish().unwrap()
+    }
+
+    #[tokio::test]
+    async fn spotify_is_asked_for_the_language_of_the_app() {
+        let (url, server) = serve_once("200 OK\r\n", b"{}".to_vec());
         set_accept_language(Some("fr-FR,fr;q=0.9".into()));
         ApiClient::new("t").get_json(&url).await.unwrap();
         set_accept_language(None);
         assert!(server.join().unwrap().contains("accept-language: fr-fr,fr;q=0.9\r\n"));
+    }
+
+    #[tokio::test]
+    async fn spotify_may_send_its_answers_compressed() {
+        let (url, server) = serve_once("200 OK\r\ncontent-encoding: gzip\r\n", zipped(r#"{"name":"Mix"}"#));
+        let answer = ApiClient::new("t").post_json(&url, &Value::Null).await.unwrap();
+        assert_eq!(answer["name"], "Mix");
+        assert!(server.join().unwrap().contains("accept-encoding: gzip\r\n"));
+
+        // What went wrong can still be read, and an empty answer is no damaged one.
+        let (url, _) = serve_once("429 Too Many Requests\r\ncontent-encoding: gzip\r\n", zipped("slow down"));
+        let error = ApiClient::new("t").get_json(&url).await.unwrap_err();
+        assert!(matches!(&error, SpotifyError::Status { status: 429, body } if body == "slow down"), "{error}");
+        let (url, _) = serve_once("200 OK\r\ncontent-encoding: gzip\r\n", Vec::new());
+        assert!(ApiClient::new("t").get_bytes(&url, "*/*").await.unwrap().is_empty());
     }
 }
