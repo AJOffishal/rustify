@@ -1115,7 +1115,11 @@ pub struct Renderer {
     pub corner: f32,
 }
 
-pub(crate) fn trace(line: &str) {
+/// Only for the test: says in gpu-startup.log which process did it, and how long after its start.
+pub fn trace(line: &str) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let after = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
+    let line = format!("[{} +{after:.3}] {line}", std::process::id());
     let Some(path) = std::env::var_os("RUST_GLASS_STARTUP_TRACE") else { return };
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {

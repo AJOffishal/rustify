@@ -905,7 +905,10 @@ fn run_app() -> Result<(), String> {
     // The copy that crashed is about to end, so it is no reason to stay away.
     let instance = match instance::acquire(handoff || after_crash, background && !after_crash) {
         instance::Start::First(guard) => guard,
-        instance::Start::Existing => return Ok(()),
+        instance::Start::Existing => {
+            rust_glass::trace("ANOTHER COPY of Rustify is open, so this start only calls it and ends");
+            return Ok(());
+        }
     };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -1042,6 +1045,32 @@ fn a_saved_window_size_is_kept_within_reasonable_bounds() {
     assert_eq!(window_size(Some([f32::NAN, 700.])), usual);
 }
 
+/// Only for the test. No names of folders, which can have the name of a person.
+fn write_down_this_start() {
+    let file = std::env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    #[cfg(windows)]
+    let system = windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .and_then(|k| k.get_string("CurrentBuildNumber"))
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    let system = "";
+    rust_glass::trace(&format!(
+        "===== {} {} starts at {:02}:{:02}:{:02} UTC, Windows {system}, {}",
+        file.unwrap_or_default(), option_env!("RUSTIFY_BUILD").unwrap_or(""), now / 3600 % 24, now / 60 % 60, now % 60,
+        if std::env::var_os("RUST_GLASS_CRASHED").is_some() { "again after a crash" } else { "by hand" },
+    ));
+    rust_glass::note_all_crashes();
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let place = info.location().map_or(String::new(), |l| format!("{}:{}", l.file().rsplit(['/', '\\']).next().unwrap_or(""), l.line()));
+        let what = info.payload().downcast_ref::<String>().map(String::as_str).or(info.payload().downcast_ref::<&str>().copied()).unwrap_or("");
+        rust_glass::trace(&format!("PANIC at {place}: {}", what.chars().take(300).collect::<String>()));
+        usual(info);
+    }));
+}
+
 fn main() {
     native::tune_allocator();
     let _ = i18n::init_for_launch();
@@ -1050,10 +1079,16 @@ fn main() {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(&path, "");
+        // Only for the test: a second start goes on in the same file, so nothing of the first is lost.
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 200_000) {
+            let _ = std::fs::write(&path, "");
+        }
         std::env::set_var("RUST_GLASS_STARTUP_TRACE", &path);
     }
-    if let Err(error) = run_app() {
+    write_down_this_start();
+    let result = run_app();
+    rust_glass::trace(&format!("the program ends: {result:?}"));
+    if let Err(error) = result {
         report_startup_error(&error);
     }
 }

@@ -724,6 +724,14 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
     }
 }
 
+/// Only for the test: whether somebody can see a window, and where it is.
+fn looks(window: &Window) -> String {
+    let PhysicalSize { width, height } = window.inner_size();
+    let at = window.outer_position().map_or("?".into(), |p| format!("{},{}", p.x, p.y));
+    let screens: Vec<_> = window.available_monitors().map(|m| format!("{}x{} at {},{}", m.size().width, m.size().height, m.position().x, m.position().y)).collect();
+    format!("{width}x{height} at {at}, scale {}, visible {:?}, minimized {:?}, screens {screens:?}", window.scale_factor(), window.is_visible(), window.is_minimized())
+}
+
 impl<A: App> Host<A> {
     fn open_window(&mut self, el: &ActiveEventLoop, maximized: bool, fullscreen: bool) -> Result<(Arc<Window>, accesskit_winit::Adapter), String> {
         let o = &self.options;
@@ -775,6 +783,7 @@ impl<A: App> Host<A> {
 
     fn create(&mut self, el: &ActiveEventLoop) -> Result<Live, String> {
         let (window, access) = self.open_window(el, false, false)?;
+        crate::gpu::trace(&format!("window made: {}", looks(&window)));
         let proxy = self.proxy.clone();
         self.ctx.set_waker(Waker(Arc::new(move || {
             let _ = proxy.send_event(HostEvent::Wake);
@@ -947,6 +956,7 @@ impl<A: App> Host<A> {
         #[cfg(target_os = "macos")]
         drop(split);
         drop((renderer, surface));
+        crate::gpu::trace("the graphics device is gone, looking for another");
         // Overlays such as RivaTuner go on using the queue they saw first, and crash without it.
         std::mem::forget(gpu);
         let mut made = self.graphics(&window);
@@ -960,6 +970,7 @@ impl<A: App> Host<A> {
             std::thread::sleep(Duration::from_millis(250));
             made = self.graphics(&window);
         }
+        crate::gpu::trace(if made.is_ok() { "another graphics device is there" } else { "no other graphics device" });
         match made {
             Ok(Graphics { gpu, surface, config, renderer, raster, corner, #[cfg(target_os = "macos")] split }) => {
                 self.live = Some(Live { window, gpu, surface, config, renderer, raster, corner, cursor, access, ime, #[cfg(target_os = "macos")] split });
@@ -1019,9 +1030,11 @@ impl<A: App> Host<A> {
             }
             _ => return,
         };
+        crate::gpu::trace("going to sleep");
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         self.trial = None;
         self.asleep = true;
+        crate::gpu::trace("asleep");
         self.ctx.forget_drawing();
         self.app.sleep(&mut self.ctx);
     }
@@ -1030,6 +1043,7 @@ impl<A: App> Host<A> {
     fn wake(&mut self) -> bool {
         let Some(live) = self.live.as_mut().filter(|_| self.asleep) else { return false };
         self.asleep = false;
+        crate::gpu::trace(if live.gpu.lost() { "waking up, and the device is gone" } else { "waking up" });
         if live.gpu.lost() {
             return self.restore();
         }
@@ -1046,6 +1060,7 @@ impl<A: App> Host<A> {
     }
 
     fn hide(&mut self, el: &ActiveEventLoop) {
+        crate::gpu::trace("hiding the window");
         if !hides_by_closing(el) {
             if let Some(l) = &self.live {
                 l.window.set_visible(false);
@@ -1356,7 +1371,9 @@ impl<A: App> Host<A> {
             self.info.gpu = renderer.frame_stats;
             live.window.pre_present_notify();
             live.gpu.queue.present(frame);
-            self.trial = None;
+            if self.trial.take().is_some() {
+                crate::gpu::trace("picture drawn by the card");
+            }
             self.paced = Paced::Display;
             self.exposed = false;
             }
@@ -1366,7 +1383,9 @@ impl<A: App> Host<A> {
                 let pixels = raster.draw(&self.ctx, width as usize, height as usize);
                 live.window.pre_present_notify();
                 crate::raster::present(&live.window, pixels, width, height);
-                self.trial = None;
+                if self.trial.take().is_some() {
+                    crate::gpu::trace("picture drawn by the processor");
+                }
                 // Drawn in full, and how long that took is in `encode_ms`.
                 self.info.gpu = crate::FrameStats { redrawn_px: u64::from(width) * u64::from(height), ..Default::default() };
             }
@@ -1456,6 +1475,7 @@ impl<A: App> Host<A> {
                 },
                 HostCommand::Hide => self.hide(el),
                 HostCommand::Show => {
+                    crate::gpu::trace("asked to show the window");
                     // X11 says a moment later that the window is there.
                     self.away = None;
                     self.reopen(el);
@@ -1480,6 +1500,7 @@ impl<A: App> Host<A> {
                         l.window.focus_window();
                         self.exposed = true;
                         self.redraw = true;
+                        crate::gpu::trace(&format!("window shown again: {}", looks(&l.window)));
                     }
                 }
             }
@@ -1657,6 +1678,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         if self.live.is_some() || self.parked.is_some() {
             return;
         }
+        crate::gpu::trace("making the window");
         match self.create(el) {
             Ok(l) => {
                 self.clipboard = Clipboard::new(el);
@@ -1668,6 +1690,9 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                     && self.options.visible
                 {
                     l.window.set_visible(true);
+                    crate::gpu::trace(&format!("window shown: {}", looks(&l.window)));
+                } else {
+                    crate::gpu::trace("window not shown");
                 }
                 self.redraw = true;
                 self.run_commands(el);

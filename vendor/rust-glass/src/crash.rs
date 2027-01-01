@@ -5,6 +5,7 @@
 use std::sync::OnceLock;
 
 pub(crate) use imp::Watch;
+pub use imp::note_all_crashes;
 
 /// Tells the program that is started again which way to draw crashed.
 const CRASHED: &str = "RUST_GLASS_CRASHED";
@@ -102,6 +103,18 @@ mod imp {
         }
     }
 
+    /// Only for the test: writes down a crash at any other time too. Windows goes on with it as usual.
+    pub fn note_all_crashes() {
+        unsafe extern "system" fn noted(info: *const Pointers) -> i32 {
+            // SAFETY: Windows passes both, and they stay until this returns.
+            let &Record { code, address, .. } = unsafe { &*(*info).record };
+            crate::gpu::trace(&format!("CRASH with no driver on trial: {code:08x} in {}", place(address)));
+            0
+        }
+        // SAFETY: the filter is there as long as the program.
+        unsafe { SetUnhandledExceptionFilter(Some(noted)) };
+    }
+
     /// Runs in the thread that crashed. That one starts the program again itself, if it can: it may hold
     /// the lock that Windows needs for this, when it crashed while a file was loaded.
     unsafe extern "system" fn crashed(info: *const Pointers) -> i32 {
@@ -180,6 +193,8 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     pub(crate) struct Watch;
+
+    pub fn note_all_crashes() {}
 
     impl Watch {
         pub fn new(_way: &'static str) -> Self {

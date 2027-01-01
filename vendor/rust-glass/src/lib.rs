@@ -62,6 +62,8 @@ pub mod guide {}
 
 pub use app::{App, FrameInfo, FrameStats, FrameTimes, GraphicsNote, Options, Quality, WindowIcon, after_crash, run};
 pub use color::Color;
+pub use crash::note_all_crashes;
+pub use gpu::trace;
 pub use context::{Context, Id, Order, Response, Sense, Waker};
 pub use geometry::{Rect, Vec2, rect, vec2};
 pub use icon::Icon;
