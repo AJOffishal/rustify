@@ -425,6 +425,7 @@ impl Desk {
             )
         });
         ui.ctx.access_label(r.id, tr("Seek"));
+        winter::rail(ui, &r, pos, false, 0.52);
         if r.held {
             self.v.seek = Some(pos)
         }
@@ -567,6 +568,7 @@ impl Desk {
                         }
                     }
                 }
+                winter::rail(ui, &r, v, true, 0.59);
                 changed
             });
         if changed {

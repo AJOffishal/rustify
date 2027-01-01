@@ -230,6 +230,7 @@ fn list(uri: &str, title: &str, owner: &str, description: &str, cover: Option<&s
         public: Some(true),
         recalled: false,
         members: Vec::new(),
+        members_unknown: false,
         added_by: Vec::new(),
     })
 }

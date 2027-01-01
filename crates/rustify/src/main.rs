@@ -43,7 +43,9 @@ use rust_glass::winit::window::{Fullscreen, Window};
 mod canvas_codec;
 mod changes;
 mod library;
+mod license_ui;
 mod memory;
+mod page_cache;
 mod menus;
 mod motion;
 mod native;
@@ -73,6 +75,7 @@ mod transpose;
 mod tray;
 mod ui_kit;
 mod updater;
+mod winter;
 mod worker;
 
 use motion::Move;
@@ -616,7 +619,7 @@ impl App for Rustify {
     }
     fn rest(&mut self, ctx: &mut Context) {
         if let Some(d) = &mut self.desk {
-            d.movie.release_video(ctx);
+            d.release_videos(ctx);
             d.art.rest(ctx);
         }
     }
@@ -624,7 +627,7 @@ impl App for Rustify {
         self.glow = None;
         if let Some(d) = &mut self.desk {
             d.v.app_icons = None;
-            d.movie.release_video(ctx);
+            d.release_videos(ctx);
             d.v.mini_artwork.clear(ctx);
             d.art.sleep();
         }
@@ -756,7 +759,10 @@ impl App for Rustify {
                     }
                 }
                 d.apply_look(ctx);
-                if let Some(action) = d.mini_ui(ctx, self.glow.unwrap(), self.mini.lyrics_open()) {
+                d.v.winter.start(ctx, d.extra.snow);
+                let action = d.mini_ui(ctx, self.glow.unwrap(), self.mini.lyrics_open());
+                d.v.winter.paint(ctx, d.extra.snow);
+                if let Some(action) = action {
                     if action == mini::MiniAction::Restore {
                         if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
                         d.v.mini_artwork.clear(ctx);
@@ -886,7 +892,26 @@ impl App for Rustify {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const APP_ID: &str = "io.github.davidonchik.Rustify";
 
+/// The player and the standalone document viewer use the same saved appearance.
+fn load_appearance() -> Option<model::Extras> {
+    let mut stored = std::fs::read(user_data::data_dir().join("interface.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<model::Extras>(&b).ok());
+    icons::set(stored.as_ref().map_or_else(Default::default, |e| e.icon));
+    icons::prepare();
+    if let Some(e) = &mut stored {
+        themes::convert(e);
+        css::set_colors(e.palette().copied().unwrap_or_default());
+        css::set_backdrop(e.theme_choice("background") == "From the theme", false);
+        themes::start(e)
+    }
+    stored
+}
+
 fn run_app() -> Result<(), String> {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--license") {
+        return license_ui::show();
+    }
     #[cfg(windows)]
     if let Some(result) = setup::startup() {
         return result;
@@ -922,17 +947,7 @@ fn run_app() -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let entered = rt.enter();
-    let mut stored = std::fs::read(user_data::data_dir().join("interface.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<model::Extras>(&b).ok());
-    icons::set(stored.as_ref().map_or_else(Default::default, |e| e.icon));
-    icons::prepare();
-    if let Some(e) = &mut stored {
-        themes::convert(e);
-        css::set_colors(e.palette().copied().unwrap_or_default());
-        css::set_backdrop(e.theme_choice("background") == "From the theme", false);
-        themes::start(e)
-    }
+    let stored = load_appearance();
     let app = Rustify {
         #[cfg(windows)]
         start_minimized: startup == autostart::Mode::Minimized,
@@ -1059,6 +1074,7 @@ fn main() {
     startup_log::begin();
     if let Err(error) = run_app() {
         report_startup_error(&error);
+        std::process::exit(1);
     }
 }
 
