@@ -35,6 +35,7 @@ mod mix_all;
 mod mix_ui;
 mod model;
 mod stage;
+mod startup_log;
 mod sung;
 mod verse;
 use rust_glass::winit::window::{Fullscreen, Window};
@@ -910,7 +911,10 @@ fn run_app() -> Result<(), String> {
     // The copy that crashed is about to end, so it is no reason to stay away.
     let instance = match instance::acquire(handoff || after_crash, background && !after_crash) {
         instance::Start::First(guard) => guard,
-        instance::Start::Existing => return Ok(()),
+        instance::Start::Existing => {
+            startup_log::note("another Rustify is open, so this one ends");
+            return Ok(());
+        }
     };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -1052,14 +1056,7 @@ fn main() {
     dlls::only_from_windows();
     native::tune_allocator();
     let _ = i18n::init_for_launch();
-    if std::env::var_os("RUST_GLASS_STARTUP_TRACE").is_none() {
-        let path = user_data::data_dir().join("gpu-startup.log");
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&path, "");
-        std::env::set_var("RUST_GLASS_STARTUP_TRACE", &path);
-    }
+    startup_log::begin();
     if let Err(error) = run_app() {
         report_startup_error(&error);
     }
