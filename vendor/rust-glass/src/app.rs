@@ -800,13 +800,15 @@ impl<A: App> Host<A> {
     /// Makes the graphics the first way that works. They are on trial until the next frame is drawn.
     fn graphics(&mut self, window: &Arc<Window>) -> Result<Graphics, String> {
         let (from, mut error) = (self.from, String::new());
+        // Without a graphics card there is still the adapter that Windows has made of software.
+        let mut made_of_software = None;
         for &way in Way::all().iter().filter(|way| **way >= from) {
             self.way = way;
             // The old one writes its note first.
             self.trial = None;
             self.trial = Trial::new(&self.options, way, from);
             // A driver that refuses a shader or a pipeline makes the renderer panic.
-            error = match catch_unwind(AssertUnwindSafe(|| self.graphics_by(way, window))) {
+            error = match catch_unwind(AssertUnwindSafe(|| self.graphics_by(way, window, &mut made_of_software))) {
                 Ok(Ok(made)) => return Ok(made),
                 Ok(Err(e)) => e,
                 Err(panic) => match panic.downcast::<String>() {
@@ -821,7 +823,7 @@ impl<A: App> Host<A> {
         Err(error)
     }
 
-    fn graphics_by(&mut self, way: Way, window: &Arc<Window>) -> Result<Graphics, String> {
+    fn graphics_by(&mut self, way: Way, window: &Arc<Window>, made_of_software: &mut Option<(Gpu, wgpu::Surface<'static>)>) -> Result<Graphics, String> {
         crate::gpu::trace(&format!("graphics start: {}", way.name()));
         let o = &self.options;
         let surface_of = |instance: &wgpu::Instance| instance.create_surface(window.clone()).map_err(|e| e.to_string());
@@ -837,7 +839,6 @@ impl<A: App> Host<A> {
         // Prefer the native DX12 stack on Windows, then Vulkan, then the processor.
         // Some third-party Vulkan drivers crash while creating the device even
         // though DX12 works, so DX12 is the safer default.
-        // Windows has one made of software for when there is none.
         let no_card = |info: &wgpu::AdapterInfo| {
             info.device_type == wgpu::DeviceType::Cpu || info.name.contains("Microsoft Basic Render")
         };
@@ -846,16 +847,21 @@ impl<A: App> Host<A> {
                 let backend = if way == Way::Dx12 { wgpu::Backends::DX12 } else { wgpu::Backends::VULKAN };
                 let made = open(Gpu::instance_for(backend), false)?;
                 if no_card(&made.0.adapter.get_info()) {
+                    // Overlays such as RivaTuner go on using the first device they see, and crash without it.
+                    made_of_software.get_or_insert(made);
                     return Err("there is no graphics card".into());
                 }
                 made
             }
-            // What is left when the drivers crash, so none of them gets a turn.
-            Way::Software => {
-                let instance = Gpu::instance_without_driver();
-                let surface = surface_of(&instance)?;
-                (Gpu::new(instance, None, o.low_power)?, surface)
-            }
+            Way::Software => match made_of_software.take() {
+                Some(made) => made,
+                // What is left when the drivers crash, so none of them gets a turn.
+                None => {
+                    let instance = Gpu::instance_without_driver();
+                    let surface = surface_of(&instance)?;
+                    (Gpu::new(instance, None, o.low_power)?, surface)
+                }
+            },
             Way::Any => open(Gpu::instance(), false).or_else(|_| open(Gpu::instance(), true))?,
         };
         let info = gpu.adapter.get_info();
@@ -921,7 +927,7 @@ impl<A: App> Host<A> {
         let raster = cpu.then(crate::raster::Raster::default);
         crate::gpu::trace(&format!("graphics ready: {}", gpu.describe()));
         log::info!("rendering on {}", gpu.describe());
-        self.ctx.graphics = if way == Way::Software {
+        self.ctx.graphics = if info.backend == wgpu::Backend::Noop {
             "Software".into()
         } else {
             format!("{}, {:?}, {:?}, driver {} {}", info.name, info.device_type, info.backend, info.driver, info.driver_info).trim_end().trim_end_matches(", driver").into()
@@ -1014,6 +1020,7 @@ impl<A: App> Host<A> {
             _ => return,
         };
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        self.trial = None;
         self.asleep = true;
         self.ctx.forget_drawing();
         self.app.sleep(&mut self.ctx);
@@ -1028,6 +1035,8 @@ impl<A: App> Host<A> {
         }
         if live.raster.is_none() {
             let alpha = self.app.see_through() || (cfg!(target_os = "macos") && self.app.see_through_left().0 > 0.0);
+            // The driver makes every pipeline again, and it may have been updated or turned off since.
+            self.trial = Trial::new(&self.options, self.way, self.from);
             live.renderer = Some(Renderer::new(&live.gpu, live.config.format, alpha))
         }
         self.app.awake(&mut self.ctx);
