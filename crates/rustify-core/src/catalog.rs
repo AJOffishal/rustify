@@ -2927,6 +2927,45 @@ fn graphql_playlist_meta(pl: &Value, uri: &str) -> PlaylistPage {
     }
 }
 
+/// Rows of a playlist or of Liked Songs to ask for in one go.
+const LIST_PIECE: u64 = 500;
+
+/// Loads the rows from `at` to `end`, four pieces at the same time, and hands them
+/// to `add` in order, which tells how many there were. Spotify may send fewer than
+/// asked for: `piece` is the number that came last. Where a piece is short or
+/// lost, the next round starts.
+async fn load_rest<F>(
+    mut at: u64,
+    end: u64,
+    mut piece: u64,
+    ask: impl Fn(u64) -> F,
+    mut add: impl FnMut(u64, &Value) -> Result<u64, SpotifyError>,
+) -> Result<u64, SpotifyError>
+where
+    F: std::future::Future<Output = Result<Value, SpotifyError>>,
+{
+    let end = end.min(100_000);
+    while piece > 0 && at < end {
+        let starts = [at, at + piece, at + 2 * piece, at + 3 * piece];
+        let get = |start| {
+            let answer = (start < end).then(|| ask(start));
+            async move { Some(answer?.await) }
+        };
+        let (a, b, c, d) = tokio::join!(get(starts[0]), get(starts[1]), get(starts[2]), get(starts[3]));
+        for (start, answer) in starts.into_iter().zip([a, b, c, d]) {
+            match answer {
+                Some(Ok(answer)) if start == at => {
+                    piece = add(at, &answer)?;
+                    at += piece;
+                }
+                Some(Err(e)) if start == starts[0] => return Err(e),
+                _ => break,
+            }
+        }
+    }
+    Ok(at)
+}
+
 /// Extracts the ISO timestamp from a GraphQL playlist/library item's `addedAt`. The songs of a radio
 /// were never added by anybody, and come with the first second of 1970.
 fn parse_added_at(item: &Value) -> String {
@@ -2983,47 +3022,42 @@ async fn fetch_graphql_playlist_page(
     uri: &str,
 ) -> Result<PlaylistPage, SpotifyError> {
     let gql_uri = gql_playlist_uri(uri);
-    let limit = 500u64;
-    let mut offset = 0u64;
-    let mut page: Option<PlaylistPage> = None;
-    loop {
-        let v = pf
-            .web(
-                "fetchPlaylist",
-                serde_json::json!({
-                    "uri": gql_uri,
-                    "offset": offset,
-                    "limit": limit,
-                    "enableWatchFeedEntrypoint": true,
-                    "includeEpisodeContentRatingsV2": false
-                }),
-            )
-            .await?;
-        let pl = v
-            .pointer("/data/playlistV2")
+    load_playlist_pages(uri, |offset| {
+        pf.web(
+            "fetchPlaylist",
+            serde_json::json!({
+                "uri": gql_uri,
+                "offset": offset,
+                "limit": LIST_PIECE,
+                "enableWatchFeedEntrypoint": true,
+                "includeEpisodeContentRatingsV2": false
+            }),
+        )
+    })
+    .await
+}
+
+async fn load_playlist_pages<F>(uri: &str, ask: impl Fn(u64) -> F) -> Result<PlaylistPage, SpotifyError>
+where
+    F: std::future::Future<Output = Result<Value, SpotifyError>>,
+{
+    fn playlist(v: &Value) -> Result<&Value, SpotifyError> {
+        v.pointer("/data/playlistV2")
             .filter(|p| p.get("__typename").and_then(|t| t.as_str()) == Some("Playlist"))
             .ok_or_else(|| SpotifyError::Status {
                 status: 200,
                 body: "fetchPlaylist returned no playable playlist".into(),
-            })?;
-        if page.is_none() {
-            page = Some(graphql_playlist_meta(pl, uri));
-        }
-        let p = page.as_mut().expect("page initialized");
-        let raw_count = parse_graphql_playlist_page(pl, p);
-        let total = pl
-            .pointer("/content/totalCount")
-            .and_then(|x| x.as_u64())
-            .unwrap_or(raw_count as u64);
-        offset += raw_count as u64;
-        if raw_count == 0 || offset >= total || offset >= 100_000 {
-            break;
-        }
+            })
     }
-    let mut page = page.ok_or_else(|| SpotifyError::Status {
-        status: 200,
-        body: "empty fetchPlaylist response".into(),
-    })?;
+    let first = ask(0).await?;
+    let pl = playlist(&first)?;
+    let mut page = graphql_playlist_meta(pl, uri);
+    let count = parse_graphql_playlist_page(pl, &mut page) as u64;
+    let total = pl.pointer("/content/totalCount").and_then(|x| x.as_u64()).unwrap_or(count);
+    let offset = load_rest(count, total, count, ask, |_, v| {
+        Ok(parse_graphql_playlist_page(playlist(v)?, &mut page) as u64)
+    })
+    .await?;
     let total = page.total_tracks.max(offset);
     page.total_tracks = total.max(page.tracks.len() as u64);
     page.total_ms = page.tracks.iter().map(|t| t.duration_ms).sum();
@@ -3075,29 +3109,35 @@ fn same_likes(previous: &PlaylistPage, first: &PlaylistPage, next: u64) -> bool 
 /// When revisiting a collection, check only the newest rows and the total first.
 /// A like and an unlike on another device can leave the total unchanged.
 async fn fetch_graphql_library_tracks(pf: &Pathfinder, previous: Option<&PlaylistPage>) -> Result<Option<PlaylistPage>, SpotifyError> {
-    let mut offset = 0u64;
+    load_library_pages(previous, |offset, limit| {
+        pf.web("fetchLibraryTracks", serde_json::json!({ "offset": offset, "limit": limit }))
+    })
+    .await
+}
+
+async fn load_library_pages<F>(
+    previous: Option<&PlaylistPage>,
+    ask: impl Fn(u64, u64) -> F,
+) -> Result<Option<PlaylistPage>, SpotifyError>
+where
+    F: std::future::Future<Output = Result<Value, SpotifyError>>,
+{
     let mut page = PlaylistPage { uri: COLLECTION_TRACKS_URI.into(), ..Default::default() };
-    loop {
-        let limit = if offset == 0 && previous.is_some() { 8 } else { 500 };
-        let v = pf
-            .web(
-                "fetchLibraryTracks",
-                serde_json::json!({ "offset": offset, "limit": limit }),
-            )
-            .await?;
-        let (next, total) = library_tracks_batch(&v, offset, &mut page.tracks)?;
-        if offset != 0 && total != page.total_tracks {
+    let first = ask(0, if previous.is_some() { 8 } else { LIST_PIECE }).await?;
+    let (next, total) = library_tracks_batch(&first, 0, &mut page.tracks)?;
+    page.total_tracks = total;
+    if previous.is_some_and(|p| same_likes(p, &page, next)) {
+        return Ok(None);
+    }
+    let piece = if previous.is_some() { LIST_PIECE } else { next };
+    load_rest(next, total, piece, |offset| ask(offset, LIST_PIECE), |offset, v| {
+        let (next, total) = library_tracks_batch(v, offset, &mut page.tracks)?;
+        if total != page.total_tracks {
             return Err(SpotifyError::Status { status: 200, body: "Liked Songs changed while paging".into() });
         }
-        page.total_tracks = total;
-        if offset == 0 && previous.is_some_and(|p| same_likes(p, &page, next)) {
-            return Ok(None);
-        }
-        offset = next;
-        if offset >= total || offset >= 100_000 {
-            break;
-        }
-    }
+        Ok(next - offset)
+    })
+    .await?;
     page.total_ms = page.tracks.iter().map(|t| t.duration_ms).sum();
     Ok(Some(page))
 }
@@ -4804,6 +4844,139 @@ mod tests {
         assert_eq!(tracks[0].added_at, "2026-01-02");
         let stalled = page(json!({"totalCount":3,"items":[]}));
         assert!(library_tracks_batch(&stalled, 2, &mut tracks).is_err());
+    }
+
+    /// A list at Spotify: how many songs it has, how many it gives at a time at
+    /// most, and what was asked.
+    #[derive(Default)]
+    struct FarList {
+        songs: u64,
+        most: u64,
+        asked: std::cell::RefCell<Vec<u64>>,
+        /// Requests on their way, and how many of them there were at the same time.
+        open: std::cell::Cell<[usize; 2]>,
+    }
+
+    impl FarList {
+        fn new(songs: u64, most: u64) -> Self {
+            Self { songs, most, ..Default::default() }
+        }
+
+        /// The numbers of the songs from `offset` on.
+        async fn rows(&self, offset: u64, limit: u64) -> std::ops::Range<u64> {
+            self.asked.borrow_mut().push(offset);
+            let [open, most] = self.open.get();
+            self.open.set([open + 1, most.max(open + 1)]);
+            tokio::task::yield_now().await;
+            let [open, most] = self.open.get();
+            self.open.set([open - 1, most]);
+            offset..self.songs.min(offset + limit.min(self.most)).max(offset)
+        }
+
+        async fn playlist(&self, offset: u64) -> Result<Value, SpotifyError> {
+            let rows = self.rows(offset, LIST_PIECE).await;
+            let items: Vec<Value> = rows
+                .map(|n| json!({"uid": format!("row{n}"), "itemV2": {"data": {"__typename": "Track", "uri": format!("spotify:track:{n}")}}}))
+                .collect();
+            Ok(json!({"data": {"playlistV2": {"__typename": "Playlist", "content": {"totalCount": self.songs, "items": items}}}}))
+        }
+
+        async fn likes(&self, offset: u64, limit: u64) -> Result<Value, SpotifyError> {
+            let rows = self.rows(offset, limit).await;
+            let items: Vec<Value> = rows
+                .map(|n| json!({"track": {"_uri": format!("spotify:track:{n}"), "data": {"__typename": "Track"}}}))
+                .collect();
+            Ok(json!({"data": {"me": {"library": {"tracks": {"totalCount": self.songs, "items": items}}}}}))
+        }
+
+        /// All songs are there once, and in order.
+        fn is(&self, page: &PlaylistPage) -> bool {
+            page.total_tracks == self.songs
+                && page.tracks.len() as u64 == self.songs
+                && page.tracks.iter().zip(0..).all(|(track, n)| track.uri == format!("spotify:track:{n}"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_long_list_is_asked_for_in_several_pieces_at_once() {
+        let list = FarList::new(4200, 500);
+        let page = load_playlist_pages("spotify:playlist:p", |offset| list.playlist(offset)).await.unwrap();
+        assert!(list.is(&page));
+        assert!(page.uids.iter().zip(0..).all(|(uid, n)| *uid == format!("row{n}")), "every row keeps its own id");
+        assert_eq!(list.open.get(), [0, 4]);
+        assert_eq!(*list.asked.borrow(), [0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000]);
+
+        let list = FarList::new(4200, 500);
+        let page = load_library_pages(None, |offset, limit| list.likes(offset, limit)).await.unwrap().unwrap();
+        assert!(list.is(&page));
+        assert_eq!(list.open.get(), [0, 4]);
+
+        // Most lists come with the first answer.
+        let list = FarList::new(300, 500);
+        let page = load_playlist_pages("spotify:playlist:p", |offset| list.playlist(offset)).await.unwrap();
+        assert!(list.is(&page));
+        assert_eq!(*list.asked.borrow(), [0]);
+    }
+
+    #[tokio::test]
+    async fn a_list_is_whole_however_many_rows_an_answer_has() {
+        // Fewer than asked for, every time.
+        let list = FarList::new(1050, 100);
+        let page = load_playlist_pages("spotify:playlist:p", |offset| list.playlist(offset)).await.unwrap();
+        assert!(list.is(&page));
+        assert_eq!(list.asked.borrow().len(), 11, "nothing is asked for twice");
+
+        // Fewer only once, in the middle.
+        let list = FarList::new(3000, 500);
+        let ask = |offset| {
+            let answer = list.playlist(offset);
+            async move {
+                let mut answer = answer.await?;
+                if offset == 1000 {
+                    answer.pointer_mut("/data/playlistV2/content/items").unwrap().as_array_mut().unwrap().truncate(30);
+                }
+                Ok(answer)
+            }
+        };
+        assert!(list.is(&load_playlist_pages("spotify:playlist:p", ask).await.unwrap()));
+
+        // Liked Songs that are known already start with a small look at the newest ones.
+        let old = PlaylistPage::default();
+        for most in [500, 50] {
+            let list = FarList::new(1700, most);
+            let page = load_library_pages(Some(&old), |offset, limit| list.likes(offset, limit)).await.unwrap().unwrap();
+            assert!(list.is(&page), "{most} at a time");
+        }
+        let list = FarList::new(1700, 500);
+        let page = load_library_pages(None, |offset, limit| list.likes(offset, limit)).await.unwrap().unwrap();
+        list.asked.borrow_mut().clear();
+        let same = load_library_pages(Some(&page), |offset, limit| list.likes(offset, limit)).await.unwrap();
+        assert!(same.is_none());
+        assert_eq!(*list.asked.borrow(), [0]);
+    }
+
+    #[tokio::test]
+    async fn a_list_with_a_piece_missing_is_no_list() {
+        let list = FarList::new(3000, 500);
+        let load = |refusals: u32| {
+            let left = std::cell::Cell::new(refusals);
+            let list = &list;
+            async move {
+                load_playlist_pages("spotify:playlist:p", |offset| {
+                    let refused = offset == 1000 && left.get() > 0;
+                    left.set(left.get() - u32::from(refused));
+                    async move { if refused { Err(SpotifyError::MissingToken) } else { list.playlist(offset).await } }
+                })
+                .await
+            }
+        };
+        assert!(list.is(&load(1).await.unwrap()), "asked for again");
+        assert!(load(u32::MAX).await.is_err());
+
+        // A like or an unlike moves all songs after it.
+        let (before, after) = (FarList::new(2000, 500), FarList::new(1999, 500));
+        let ask = |offset, limit| if offset < 1500 { before.likes(offset, limit) } else { after.likes(offset, limit) };
+        assert!(load_library_pages(None, ask).await.is_err());
     }
 
     #[test]
