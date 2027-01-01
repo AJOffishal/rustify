@@ -16,6 +16,9 @@ Copy-Item "$root/LICENSE" (Join-Path $licenses "LICENSE") -Force
 Copy-Item "$root/docs/licensing-v1/LICENSE.md" (Join-Path $licenses "RUSTIFY-LICENSE.md") -Force
 Copy-Item "$root/docs/licensing-v1/THIRD-PARTY-NOTICES.md" (Join-Path $licenses "THIRD-PARTY-NOTICES.md") -Force
 Copy-Item "$root/docs/licensing-v1/LICENSES" (Join-Path $licenses "LICENSES") -Recurse -Force
+foreach ($doc in @("LICENSE.md", "scope.json", "BUILD.txt")) {
+    Copy-Item "$root/docs/licensing-v1/$doc" (Join-Path $licenses $doc) -Force
+}
 $zip = Join-Path $out "Rustify-$version-licenses.zip"
 Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $licenses "*") -DestinationPath $zip -Force

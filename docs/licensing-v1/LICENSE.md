@@ -1,11 +1,11 @@
 # Rustify Public Source and Binary License
 
-> **ADOPTED · Effective 2026-12-30**
-> Covered source is listed in Schedule A.1 and the first covered revision is marked by the tag `license-v1-start`. Official releases under version 1.0 are recorded in Schedule A.2.
+> **Version 1.0 · Revision of 2027-01-01**
+> This revision applies to the original contributions identified in Schedule A.1 when distributed with this text. Schedule A.2 identifies official binaries. Existing MIT and third-party rights remain intact.
 
-**Version 1.0 · Proprietary · All rights not expressly granted are reserved**
+**All rights in the Proprietary Materials not expressly granted are reserved.**
 
-> **Repository notice.** You may inspect the public source and fork it on GitHub. Under Sections 3.3–3.4, you may download and build an unmodified revision locally for personal, noncommercial purposes. This permission does not include running the resulting application, modifying Covered Source or distributing copies. Independent rights under GitHub’s terms, applicable law and separate licenses remain intact. You may use official binaries for personal, noncommercial purposes under Section 4.
+> **Repository notice.** The Rustify base, existing interface and ordinary project fixes remain available under MIT to the extent indicated in the repository LICENSE. This license applies only to original contributions listed in Schedule A.1 and their compiled form. You may inspect and fork the public source on GitHub, build, privately modify and run Rustify for personal, noncommercial use and install official Releases. Unless independently authorized, you need written permission to port covered portions to another project or distribute copies, including builds containing them.
 
 This is a source-available proprietary license. It is not an open-source license. The source and executable permissions are separate. Schedule A identifies the rights holder, covered source and any official releases. It forms part of this document.
 
@@ -14,9 +14,9 @@ This is a source-available proprietary license. It is not an open-source license
 | Read source on GitHub, review history, compare revisions, link to lines | Permitted |
 | Create, retain and synchronize a native GitHub fork | Permitted |
 | Report an issue or propose a change in your own words | Permitted |
-| Clone or download an unmodified revision and build it locally for personal, noncommercial purposes | Permitted under Sections 3.3–3.4 |
-| Mirror the source or use hosted build services | No additional permission |
-| Modify Covered Source or run, test, install or distribute a local build | No permission granted |
+| Clone, privately modify, build, test, install and run Rustify locally for personal noncommercial use | Permitted under Sections 3.3–3.4 |
+| Mirror the source or use hosted build services | Written permission required unless independently authorized |
+| Transfer covered code to another project or distribute source or builds containing it | Written permission required unless independently authorized |
 | Install an official Rustify binary for personal use | Permitted under Sections 3 and 4 |
 | Use code already available under MIT or another separate license | Governed by that separate license |
 
@@ -28,7 +28,7 @@ The table summarizes this license. Sections 1–13 and Schedule A govern. Sectio
 
 **1.1. Licensor** means the individual or legal entity named in the Schedule that holds the relevant economic rights or has authority to grant this license. Where the Schedule names several parties, each grants rights only within the scope of its authority. The project name alone does not identify the Licensor.
 
-**1.2. You** means the person or entity exercising a permission under this license. Only an individual may accept the personal binary license in Section 4. If applicable law requires the consent of a legal representative, you must obtain it before entering into an agreement that requires that consent.
+**1.2. You** means the person or entity exercising a permission under this license. The personal binary license in Section 4 is available only to individuals. If applicable law requires the consent of a legal representative, you must obtain it before entering into an agreement that requires that consent.
 
 **1.3. Release** means an official, prebuilt Rustify binary identified in the Schedule or in a release record incorporated into it, together with the installation packages, update tools and accompanying materials listed there. A build made by a third party from source, including an identical build produced in a fork, is not an official Release by virtue of that fact alone. A shared name, version number or purpose does not by itself bring two programs within the scope of this Agreement.
 
@@ -48,7 +48,7 @@ The table summarizes this license. Sections 1–13 and Schedule A govern. Sectio
 
 **2.4.** All restrictions on the use of software and content below apply solely to the Proprietary Materials. They do not extend to independently created materials, general ideas, principles, algorithms as such, facts, functionality or other unprotected elements. Developing a competing product is not, by itself, a violation.
 
-**2.5. GitHub platform rights.** Publishing content on GitHub carries grants under the [GitHub Terms of Service, Section D](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#d-user-generated-content). These include rights of other users to use, display, perform and reproduce public content by forking through the service as permitted by GitHub’s functionality, and distinct rights granted to GitHub and its affiliates. Nothing here limits those grants or makes them conditional on acceptance of the binary license. If a particular use is independently authorized, no further permission is needed from this document for that use. A Native Fork alone confers no general license to exploit the source elsewhere.
+**2.5. GitHub platform rights.** Publishing content on GitHub carries grants under the [GitHub Terms of Service, Section D](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#d-user-generated-content). These include rights of other users to use, display, perform and reproduce public content by forking through the service as permitted by GitHub’s functionality, and distinct rights granted to GitHub and its affiliates. Nothing here limits those grants or makes them conditional on the binary license. If a particular use is independently authorized, no further permission is needed from this document for that use. A Native Fork alone confers no general license to exploit the source elsewhere.
 
 **2.6. Access and assent.** Public reading, linking, starring, watching, forking and receiving an automated copy do not by themselves establish acceptance of a separate contract, a duty of confidentiality or a transfer of copyright. Where an act requires the rights holder’s permission, this document grants only the permissions it states. A restriction on the scope of a grant does not turn an independently lawful act into infringement.
 
@@ -58,15 +58,15 @@ The table summarizes this license. Sections 1–13 and Schedule A govern. Sectio
 
 **3.2. Same scope after a fork.** Creating or administering a Native Fork gives you no additional rights in the underlying Covered Source. The terms apply equally to protected expression obtained directly, from a fork of any depth, from a branch, through a pull request, from a patch or from a historical revision to which these terms actually apply. You retain rights in your independent work. A different license file added to a fork cannot grant rights you lack in the underlying material.
 
-**3.3. Local copies for building.** Solely for a build permitted by Section 3.4, you may clone, fetch, check out or download a source archive from the Repository or a Native Fork to a device you control. The revision you build must match a revision published in the Repository. You may keep private local copies of the source and build files for that purpose. This permission does not extend to mirroring the source or sharing those copies.
+**3.3. Local copies.** For the purposes in Section 3.4, you may clone, fetch, check out or download Rustify from the Repository or a Native Fork to a device you control. You may keep private copies of the source, build files and personal backups. This permission does not extend to operating a mirror or sharing those copies.
 
-**3.4. Local builds.** The Licensor grants you a worldwide, nonexclusive, royalty-free right to compile and link an unmodified revision locally for personal, noncommercial purposes without seeking written permission. You may run the build scripts, code generators and other tools required by the build, create intermediate files and keep the resulting binaries privately on your device. This grant forms part of the source grant and is subject to Section 12.
+**3.4. Personal builds and use.** The Licensor grants individuals a worldwide, nonexclusive, royalty-free right to build, install, test, debug and run Rustify locally for personal, noncommercial purposes on devices they lawfully possess or control. This includes private changes within Rustify, compiling and linking the application and CLI, running build tools and local tests, and keeping intermediate files and resulting binaries privately. No separate acceptance, registration or written permission is required for these uses. This permission forms part of the source grant and is subject to Section 12.
 
-A local build is not an official Release. This grant does not authorize you to run the resulting application or CLI, run tests, benchmark, debug, package, sign, install, deploy, host or distribute the build. Sections 2 and 9 preserve your independent rights.
+A local build is not an official Release. The personal grant does not authorize distribution of source or binaries containing Proprietary Materials, publication of patches reproducing protected expression, or reuse in another project. Sections 2 and 9 preserve independent rights.
 
 **3.5. Automation and artifacts.** The local build permission does not authorize you to trigger hosted build or release workflows, use hosted runners or development workspaces to process Covered Source, distribute workflow artifacts, publish packages, create container images, maintain an update feed or offer a downloadable fork. GitHub Actions, Codespaces and other features remain subject to any independent rights under Section 2.5. The scope of those independent rights is determined by the applicable platform terms.
 
-**3.6. No adaptation or extraction grant.** Except for synchronization under Section 3.1 and the technical steps permitted by Sections 3.3–3.4, no right is granted to patch, port, translate, refactor, cherry-pick, extract, copy by hand or merge protected expression into other work, even if the result is never published. The same rule applies to snippets, generated translations and nonliteral adaptations to the extent they reproduce protected expression. Sections 2.4, 6.6 and 9 preserve independent creation and lawful uses.
+**3.6. Limits on reuse.** The personal permission under Sections 3.3–3.4 does not extend to porting covered portions to another project or incorporating them into other software. You may independently implement similar functionality without copying protected expression. You may distribute material governed solely by MIT or another license on its own terms.
 
 **3.7. Feedback and contributions.** You may report problems, link to relevant lines and suggest changes in your own words. A public issue tracker, an open pull request button or an invitation to discuss a feature does not by itself grant a development license. For work beyond the permissions otherwise available to you, obtain written contributor authorization under Section 13.2 before copying, modifying, building or testing Covered Source. Authorization should identify the activity, target branch or issue, permitted environment, delivery channel and duration. A grant to prepare a contribution does not include permission to publish a standalone build.
 
@@ -74,11 +74,11 @@ A local build is not an official Release. This grant does not authorize you to r
 
 **3.9. Specific permissions.** Section 13.2 governs requests for exceptions to any restriction in this license. A contributor, maintainer, auditor, packager or build operator may act within the scope of a separate written authorization or other valid independent right. A role label, repository membership or the ability to operate a control does not by itself grant unlimited rights. Permission to use official binaries never enlarges the source grant.
 
-## 4. Official binary license and acceptance
+## 4. Official binary license
 
-**4.1. Acceptance and grant.** Before accepting, you may read and save this document, Schedule A and the notices, and decline. You may download and open the Release to the extent necessary to review those terms. Accept by choosing “I accept the terms and wish to continue” or an equivalent affirmative action after receiving access to the documents. Silence, an automatic download and preselected controls do not establish acceptance. If you decline, you receive no additional binary rights under this section. Your rights under Sections 2, 3 and 9 remain unaffected.
+**4.1. Personal grant.** Subject to the conditions of this section and the applicable limits in this license, the Licensor grants you a royalty-free, nonexclusive, personal license to use the official Release worldwide for the duration of the applicable economic rights under copyright law, subject to early termination under Section 12. You may not transfer this license or grant sublicenses except as expressly provided by applicable law.
 
-Upon acceptance, the Licensor grants you a royalty-free, nonexclusive, personal license to use the official Release worldwide for the duration of the applicable economic rights under copyright law, subject to early termination under Section 12. You may not transfer this license or grant sublicenses except as expressly provided by applicable law.
+No separate acceptance, registration or confirmation is required for this grant. You may read and save this license, Schedule A and the notices at any time. Downloading, installing, updating or running a Release does not by itself establish assent to a separate contract. Your rights under Sections 2, 3 and 9 remain unaffected.
 
 **4.2.** For personal, noncommercial purposes, you may download the Release from an official channel and install, store, run and update it on devices you lawfully possess or control. You may make necessary temporary copies, transfer the Release between your devices and make personal backups without giving others access.
 
@@ -86,7 +86,7 @@ Upon acceptance, the Licensor grants you a royalty-free, nonexclusive, personal 
 
 **4.4.** Personal listening while working does not, by itself, constitute commercial use. You may share links to the official download channel without hosting your own copy of the package.
 
-**4.5. Screenshots and recordings.** You may keep screenshots and screen recordings for personal use and privately send necessary excerpts to official Rustify support for troubleshooting. This permission does not cover public issue trackers or forums. To protect legal rights, you may provide necessary evidence to legal counsel, a court, a competent authority or a platform in accordance with applicable law. Where possible, redact third-party data and access credentials. Section 6.7 governs publication.
+**4.5. Screenshots and recordings.** You may share ordinary screenshots and recordings of Rustify in use, including local builds, for reviews, tutorials, demonstrations, bug reports and support. This permission does not authorize extracting animations or artwork for reuse in another product, reproducing protected source code, or using third-party content without the necessary rights. You may provide evidence to counsel, a court, an authority or a platform as applicable law allows. Where possible, redact personal information and credentials.
 
 **4.6.** You may discuss, compare and criticize the Release in your own words, report bugs and describe how the software behaves. This Agreement does not restrict lawful reporting of misconduct or give the Licensor prior approval over opinions.
 
@@ -104,7 +104,7 @@ The source and binary grants exclude the following acts unless expressly permitt
 
 **6.1. Reproduction and sharing.** Reproducing all or part of the Proprietary Materials for any other purpose, or making them available in a public repository, a private repository accessible to others, mirrors, torrents, app catalogs, chats, installation images, containers, archives or compilations. Outside the permitted GitHub activities, this includes giving a copy to a single recipient free of charge.
 
-**6.2. Modifications.** Modifying, translating, porting, adapting or merging Proprietary Materials with other code, or creating or distributing derivative versions. This includes patches containing protected excerpts and builds that change only the name, icon, publisher, signature, links, splash screen or update server address.
+**6.2. Modifications.** Adapting or translating Proprietary Materials beyond the private uses permitted in Section 3.4, porting them to another project, or distributing derivative versions containing them. This includes distributing protected portions in patches and repackaging a build with a different name, icon, publisher, signature or update server.
 
 **6.3. Reuse.** Extracting protected portions for transfer or incorporating them into other clients, libraries, plug-ins, development kits, templates, training materials or other products. Changing variable names, directory structures, programming languages or delivery formats does not by itself authorize use of protected elements that remain.
 
@@ -150,7 +150,7 @@ Similarity alone does not establish copying. Routine API calls, imports, constru
 
 **10.2.** External features may change or become unavailable. Unless required by law or a separate obligation, the Licensor need not maintain compatibility with changes to a third-party service, deliver new features, support older builds indefinitely or renew certificates.
 
-**10.3. Revisions.** Source terms accompany the revisions to which they apply. Replacing a license file on the default branch does not change permissions already received for an earlier revision. A new Release may come with revised terms. Where new acceptance is required, you must have a choice before using that Release. Declining an update does not by itself terminate previously granted rights.
+**10.3. Revisions.** Source terms accompany the revisions to which they apply. Replacing a license file on the default branch does not change permissions already received for an earlier revision. A new Release may come with revised terms. Any revised terms must accompany the Release to which they apply. Declining an update does not by itself terminate previously granted rights.
 
 ## 11. Warranties and liability
 
@@ -207,32 +207,34 @@ Similarity alone does not establish copying. Routine API calls, imports, constru
 | Field | Details |
 | --- | --- |
 | Licensor and authority | Davidonchik (pseudonym, [GitHub account](https://github.com/Davidonchik)), acting as copyright holder solely for original contributions identified in A.1 for which Davidonchik holds the relevant rights. Davidonchik and Rustify team members authorized by Davidonchik may issue written permissions within their authority under Section 13.2.4. |
-| Official licensing contacts | [Rustify contact form](https://contact.rustify.fearlink.cc/) for permission requests and verification of written grants. This Schedule designates the form. The corresponding [Licensing and permissions section](https://github.com/Davidonchik/rustify/blob/main/README.md#licensing-and-permissions) is published in the repository. Save the private link provided after submission to access the reply. |
+| Official licensing contacts | [Rustify contact form](https://contact.rustify.fearlink.cc/) for permission requests and verification of written grants. This Schedule designates the form. Check the [Licensing and permissions section](https://github.com/Davidonchik/rustify/blob/main/README.md#licensing-and-permissions) in the upstream repository before relying on a new permission. Save the private link provided after submission to access the reply. |
 | Formal notices | The same [Rustify contact form](https://contact.rustify.fearlink.cc/) is designated for electronic notices. This designation does not limit any legally required method of service. |
 | Repository | [Davidonchik/rustify](https://github.com/Davidonchik/rustify) |
-| Policy effective date | 2026-12-30. This date alone does not bring any source contribution or binary within scope. |
-| Last public MIT baseline | [8e735ca55ae3baf5ad3df8a71b4b633b2edb4bbb](https://github.com/Davidonchik/rustify/commit/8e735ca55ae3baf5ad3df8a71b4b633b2edb4bbb) on `main`. Material released under MIT up to this baseline remains under MIT. Separate rights in material released elsewhere or under other revisions are preserved. |
-| First covered revision | The tag `license-v1-start` marks the first revision identifying covered work in A.1. Changes made after the MIT baseline are covered by this license as listed in A.1. |
+| Policy history | Original policy dated 2026-12-30. This revision is dated 2027-01-01 and applies only to material supplied under it. No date alone establishes coverage. |
+| Historical boundary | [f203403](https://github.com/Davidonchik/rustify/commit/f2034037bcfe8d8c7f9a217f61ccf9cd31c3b2f0) is the conservative comparison snapshot for this register. No new restriction is asserted here on any pre-existing material, including GitHub branches, forks, earlier publications under MIT or separate grants. This does not relicense third-party work or declare every file MIT. |
+| Adoption history | The tag `license-v1-start` (bd8e5ce) records the policy text. It does not delimit MIT grants. The earlier reference 8e735ca is not an ancestor of that tag. The main branch still carried MIT at 7554b2e, and 82974ff described an unadopted draft. Neither chronology nor a directory alone proves ownership. |
 | Terms | Rustify Public Source and Binary License, version 1.0 |
 
 ### A.1. Covered Source and assets
 
-| Repository path or component | Original contribution covered and rights holder | Earlier and separately licensed material excluded |
-| --- | --- | --- |
-| `crates/`, `scripts/`, `packaging/`, `.github/`, `snap/`, `themes/` | Original source code, build and release configuration, packaging scripts, workflows and themes added or changed after the MIT baseline; rights holder Davidonchik. | Earlier MIT material up to the baseline, separately licensed components, third-party materials and unlisted contributions are excluded. |
-| `docs/`, `assets/` (excluding third-party files), `README.md`, `README_RU.md`, `CONTRIBUTING.md`, `CODE_SIGNING.md`, `MACOS.md`, `LINUX.md`, `RELEASE_NOTES.md` | Original documentation, artwork, icons and logo files added or changed after the MIT baseline; rights holder Davidonchik. | Earlier MIT material, third-party notices and licence texts under `docs/licensing-v1/LICENSES/`, the Onest-based font files under `assets/fonts/` (SIL OFL 1.1) and other separately licensed components are excluded. |
+Only the contributions listed below are covered in this revision. The Licensor is Davidonchik for the original portions the Licensor owns. The entries cover those portions in source and compiled form, including their original animation artwork. Existing MIT code, independently licensed material, third-party contributions without authority, ideas, functionality and independent implementations are excluded.
 
-The scope recorded in a revision applies to identified original contributions in that revision. Later changes within a listed path are covered only to the extent the scope entry identifies them and the Licensor has the necessary rights. Update this table or the incorporated inventory when adding covered work. A broad path entry cannot override the exclusions in Section 2.
+| Source path | Identified original contribution |
+| --- | --- |
+| `crates/rustify/src/winter.rs` | New Year greeting, interaction, star and tree animation, and their Rustify-specific presentation |
+| `crates/rustify/src/winter/snow.rs` | Snow rendering, contact with UI surfaces, accumulation and shedding effects |
+
+The accompanying [contribution register](scope.json) records the source blobs and the comparison with the historical snapshot. The entries marked `covered` correspond to this table. A blob identifies a file, without extending coverage to excluded portions. Other entries do not grant rights to unresolved material. The register's distribution review is separate from the identification of covered source.
+
+A new original interface, feature or other contribution can be added in a later revision only by identifying its scope and rights holder in Schedule A.1 and the register. A path, directory, future feature or code change alone does not expand coverage. Earlier grants are preserved under Sections 2 and 10.3.
 
 ### A.2. Official Releases
 
-| Release and platform | Package and official channel | Corresponding source revision and notices |
-| --- | --- | --- |
-| No official binary covered yet | None | None |
+No binary is designated by this revision alone. Rustify v0.2.3 and all earlier releases are excluded.
 
-[Rustify v0.2.3](https://github.com/Davidonchik/rustify/releases/tag/v0.2.3) and earlier releases are outside the scope of this license. Official Releases published under version 1.0 are recorded in this table when issued; each entry identifies the version, platform, package, build, distribution date, official URL, source revision and notices.
-
-A release record can be incorporated by listing its unique version, location and corresponding license edition. A fork’s artifacts, user builds and packages that merely share a filename are not designated by this table.
+For each subsequent official GitHub release of this license edition, this Schedule incorporates only the **published** `RUSTIFY-RELEASE.json` attached to that release at
+`https://github.com/Davidonchik/rustify/releases/download/v<VERSION>/RUSTIFY-RELEASE.json`.
+Replace `<VERSION>` with the exact application version. The record identifies the edition, source commit, tag, build, platforms, packages, official URLs, SHA-256 digests and notices. The distribution date is the publication timestamp of that GitHub Release. Only the matching published packages named there qualify. Drafts, CI artifacts, local builds, filenames, tags alone and unpublished records do not designate releases.
 
 ### A.3. Separately licensed materials
 

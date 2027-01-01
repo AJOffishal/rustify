@@ -57,11 +57,13 @@ if [ -f "$ROOT/crates/rustify-core/src/playplay/data/NOTICE.md" ]; then
     install -m 644 "$ROOT/crates/rustify-core/src/playplay/data/NOTICE.md" "$COMMON/usr/share/doc/rustify/PLAYPLAY_NOTICE.md"
 fi
 
+cp "$ROOT/docs/licensing-v1/"{BUILD.txt,LICENSE.md,scope.json} "$COMMON/usr/share/doc/rustify/"
 cat > "$COMMON/usr/share/doc/rustify/copyright" <<EOF
 Rustify ${VERSION}
 Copyright (c) 2026 Rustify contributors
 
-MIT License (full text in /usr/share/doc/rustify/LICENSE)
+MIT for base code, Rustify Public Source and Binary License v1.0 for Schedule A.1 contributions.
+Bundled resources have separate terms.
 
 Third-party notices:
 The compiled binary embeds PlayPlay clean-room resources derived from
@@ -74,9 +76,8 @@ The Rustify Sans typefaces are modified versions of Onest
 SIL Open Font License, Version 1.1. See Onest-OFL.txt.
 
 Licence documents:
-LICENSE - MIT License for Rustify material released up to the MIT baseline.
-RUSTIFY-LICENSE.md - Rustify Public Source and Binary License v1.0 for
-covered original changes made after that baseline (Schedule A.1).
+LICENSE - component guide and complete MIT text.
+RUSTIFY-LICENSE.md - Rustify Public Source and Binary License v1.0.
 THIRD-PARTY-NOTICES.md and LICENSES/ - third-party components and notices.
 EOF
 
@@ -111,7 +112,7 @@ Name: rustify
 Version: ${RPM_VERSION}
 Release: ${RPM_RELEASE}
 Summary: Independent Spotify client with Liquid Glass UI
-License: MIT AND CC-BY-NC-SA-4.0 AND OFL-1.1
+License: LicenseRef-Rustify-1.0 AND MIT AND CC-BY-NC-SA-4.0 AND OFL-1.1 AND MPL-2.0
 BuildArch: x86_64
 Source0: rustify-${VERSION}.tar.gz
 Requires: glibc >= ${GLIBC_MIN}, alsa-lib, openssl-libs, libgcc, zstd, zlib, libxkbcommon, libX11, wayland-client, vulkan-loader
@@ -152,7 +153,7 @@ cp "$COMMON/usr/bin/Rustify" "$COMMON/usr/bin/rustify-cli" "$ROOT/assets/rustify
    "$COMMON/usr/share/doc/rustify/Onest-OFL.txt" \
    "$COMMON/usr/share/doc/rustify/RUSTIFY-LICENSE.md" "$COMMON/usr/share/doc/rustify/THIRD-PARTY-NOTICES.md" \
    "$WORK/tar/rustify-${VERSION}-linux-x86_64/"
-cp -a "$COMMON/usr/share/doc/rustify/LICENSES" "$WORK/tar/rustify-${VERSION}-linux-x86_64/"
+cp -a "$COMMON/usr/share/doc/rustify/"{BUILD.txt,LICENSE.md,scope.json,LICENSES} "$WORK/tar/rustify-${VERSION}-linux-x86_64/"
 if [ -f "$COMMON/usr/share/doc/rustify/PLAYPLAY_NOTICE.md" ]; then
     cp "$COMMON/usr/share/doc/rustify/PLAYPLAY_NOTICE.md" "$WORK/tar/rustify-${VERSION}-linux-x86_64/"
 fi
@@ -169,6 +170,12 @@ esac
 # A backslash is needed once for the quotes of Exec and once more for the value they are in.
 EXEC="$(printf '%s' "$BIN/Rustify" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')"
 mkdir -p "$BIN" "$DATA/applications" "$DATA/metainfo" "$DATA/icons/hicolor/512x512/apps"
+DOC="$DATA/doc/rustify"
+mkdir -p "$DOC"
+for f in LICENSE LICENSE.md RUSTIFY-LICENSE.md BUILD.txt scope.json THIRD-PARTY-NOTICES.md Onest-OFL.txt copyright; do
+    install -m 644 "$DIR/$f" "$DOC/$f"
+done
+cp -R "$DIR/LICENSES" "$DOC/"
 install -m 755 "$DIR/Rustify" "$BIN/Rustify"
 install -m 755 "$DIR/rustify-cli" "$BIN/rustify-cli"
 install -m 644 "$DIR/rustify_logo_512.png" "$DATA/icons/hicolor/512x512/apps/io.github.davidonchik.Rustify.png"
@@ -205,12 +212,15 @@ chmod 755 "$APPDIR/AppRun"
 TOOLS="${TOOLS:-$ROOT/dist/.cache-tools}"
 mkdir -p "$TOOLS"
 APPIMAGETOOL="${APPIMAGETOOL:-$TOOLS/appimagetool-x86_64.AppImage}"
+if [ "${SKIP_APPIMAGE:-0}" != 1 ]; then
 if [ ! -x "$APPIMAGETOOL" ]; then
     curl -L --fail --retry 3 -m 180 -o "$APPIMAGETOOL" \
         "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
     chmod +x "$APPIMAGETOOL"
 fi
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --no-appstream "$APPDIR" "$OUT/Rustify-${VERSION}-x86_64.AppImage" > "$WORK/appimagetool.log" 2>&1 || { cat "$WORK/appimagetool.log"; exit 1; }
+
+fi
 
 # Arch Linux
 AROOT="$WORK/arch"
@@ -232,6 +242,8 @@ builddate = ${BUILDDATE}
 packager = Rustify <rustify@localhost>
 size = ${SIZE}
 arch = x86_64
+license = LicenseRef-Rustify-1.0
+license = MPL-2.0
 license = MIT
 license = CC-BY-NC-SA-4.0
 license = OFL-1.1
@@ -270,7 +282,9 @@ tar --zstd --numeric-owner --owner=0 --group=0 -cf "$OUT/rustify-${VERSION}-1-x8
             "rustify-${VERSION}-1.x86_64.rpm" \
             "rustify-${VERSION}-1-x86_64.pkg.tar.zst" \
             "rustify-${VERSION}-linux-x86_64.tar.gz" \
-            "Rustify-${VERSION}-x86_64.AppImage" \
             "Rustify-${VERSION}-linux-x86_64" > SHA256SUMS.txt
+  if [ "${SKIP_APPIMAGE:-0}" != 1 ]; then
+    sha256sum "Rustify-${VERSION}-x86_64.AppImage" >> SHA256SUMS.txt
+  fi
 )
 ls -lh "$OUT" | tail -12
