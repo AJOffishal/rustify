@@ -7,7 +7,7 @@
 - **Find in playlist:** press Ctrl+F in a playlist, Liked Songs or an album and type a title, artist or album in any order. Beyonce finds Beyoncé too.
 - **Playlists open at once:** a list you have opened before is there right away and is refreshed while you look at it. Long lists load faster.
 - **Lyrics in your language:** Rustify can show what each line means, from Google Translate. It is off until you turn it on.
-- **Podcast episodes** in a playlist show up and play.
+- **Podcast episodes** in a playlist show up and play. A right click on an episode has the same options as on a song, such as Add to queue and Download.
 - **Mix and DJ buttons** of the player can be hidden in **Settings**.
 - **Less work for the graphics card:** on Windows, Rustify hardly draws while another window covers it.
 
