@@ -26,13 +26,19 @@ mod program {
     use rust_glass::{App, Color, Context, FrameInfo, GraphicsNote, ImageId, Options, rect};
     use std::cell::Cell;
     use std::ffi::{CStr, c_void};
+    use std::ptr::null_mut;
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use std::sync::{Arc, OnceLock};
+    use std::time::Duration;
+    use winit::window::Window;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn SetErrorMode(mode: u32) -> u32;
         fn GetModuleHandleA(name: *const i8) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, name: *const i8) -> *const c_void;
+        fn LoadLibraryA(name: *const i8) -> *mut c_void;
+        fn VirtualProtect(at: *mut c_void, size: usize, new: u32, old: *mut u32) -> i32;
     }
 
     fn say(what: &str) {
@@ -67,6 +73,59 @@ mod program {
         }
     }
 
+    type Adapter = *mut *const [*const c_void; 11];
+    type Adapters = unsafe extern "system" fn(*mut c_void, u32, *mut Adapter) -> i32;
+    /// How DXGI lists the adapters itself.
+    static ALL: OnceLock<Adapters> = OnceLock::new();
+
+    /// Lists only the adapter that Windows has made of software.
+    unsafe extern "system" fn without_cards(factory: *mut c_void, mut index: u32, found: *mut Adapter) -> i32 {
+        const SOFTWARE: u64 = 2;
+        let mut number = 0;
+        unsafe {
+            loop {
+                let error = ALL.get().unwrap()(factory, number, found);
+                if error != 0 {
+                    return error;
+                }
+                let adapter = *found;
+                // A DXGI_ADAPTER_DESC1, with its flags at the end.
+                let mut about = [0u64; 39];
+                let describe: unsafe extern "system" fn(Adapter, *mut [u64; 39]) -> i32 = std::mem::transmute((**adapter)[10]);
+                assert_eq!(describe(adapter, &mut about), 0);
+                if about[38] & SOFTWARE != 0 {
+                    if index == 0 {
+                        return 0;
+                    }
+                    index -= 1;
+                }
+                let release: unsafe extern "system" fn(Adapter) -> u32 = std::mem::transmute((**adapter)[2]);
+                release(adapter);
+                number += 1;
+            }
+        }
+    }
+
+    /// From now on this program is on a computer whose graphics driver is missing or turned off.
+    fn hide_cards() {
+        type Create = unsafe extern "system" fn(*const u128, *mut *mut *mut [*const c_void; 13]) -> i32;
+        const READ_AND_WRITE: u32 = 4;
+        // IDXGIFactory1: 770aae78-f26f-4dba-a829-253c83d1b387
+        const FACTORY: u128 = u128::from_le_bytes([
+            0x78, 0xae, 0x0a, 0x77, 0x6f, 0xf2, 0xba, 0x4d, 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87,
+        ]);
+        let mut factory = null_mut();
+        unsafe {
+            let create: Create = std::mem::transmute(GetProcAddress(LoadLibraryA(c"dxgi.dll".as_ptr()), c"CreateDXGIFactory1".as_ptr()));
+            assert_eq!(create(&FACTORY, &mut factory), 0);
+            // All factories share this table.
+            let list = &raw mut (**factory)[12];
+            ALL.set(std::mem::transmute::<*const c_void, Adapters>(*list)).unwrap();
+            assert_ne!(VirtualProtect(list.cast(), size_of_val(&*list), READ_AND_WRITE, &mut 0), 0);
+            *list = without_cards as *const c_void;
+        }
+    }
+
     /// Stands in for the driver. wgpu logs a line from inside each call that makes a pipeline, and
     /// there this crashes, at the pipeline with that number.
     struct Driver(u32);
@@ -92,6 +151,7 @@ mod program {
         asked: Cell<u32>,
         frames: u32,
         image: Option<ImageId>,
+        window: Option<Arc<Window>>,
     }
 
     impl App for Picture {
@@ -109,11 +169,13 @@ mod program {
         }
 
         fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
-            let software = ctx.graphics.starts_with("Software");
-            if self.scene == "crash in the first picture" && !software {
+            if self.scene == "crash in the first picture" && !ctx.software_renderer() {
                 crash();
             }
             self.frames += 1;
+            if self.scene.starts_with("back from the tray") && self.frames == 1 && !rust_glass::after_crash() {
+                return;
+            }
             if self.scene.starts_with("later") && self.frames < 20 {
                 if self.frames == 4 && self.scene.contains("the device goes") && !rust_glass::after_crash() {
                     remove_device();
@@ -135,6 +197,20 @@ mod program {
             ctx.host_commands.push(HostCommand::Close);
         }
 
+        fn host_window(&mut self, window: Arc<Window>) {
+            self.window = Some(window);
+        }
+
+        fn minimized_interval(&self) -> Option<Duration> {
+            self.scene.starts_with("back from the tray").then_some(Duration::from_millis(50))
+        }
+
+        /// The window has been gone for so long that all pipelines are too.
+        fn sleep(&mut self, _: &mut Context) {
+            say("sleeps");
+            self.window.as_ref().unwrap().set_visible(true);
+        }
+
         fn closed(&mut self) {
             if self.scene == "crash at the end" {
                 crash();
@@ -151,7 +227,10 @@ mod program {
             std::process::abort();
         });
         say(if rust_glass::after_crash() { "started again" } else { "started" });
-        if let Some(number) = scene.strip_prefix("crash at pipeline ").or(scene.strip_prefix("later crash at pipeline ")) {
+        if scene.ends_with("without a card") {
+            hide_cards();
+        }
+        if let Some((_, number)) = scene.split_once("crash at pipeline ") {
             // Only the first driver does it.
             let number = if rust_glass::after_crash() { 0 } else { number.parse().unwrap() };
             log::set_logger(Box::leak(Box::new(Driver(number)))).unwrap();
@@ -165,7 +244,7 @@ mod program {
             graphics_note: Some(GraphicsNote { file: std::env::var_os("RUST_GLASS_TEST_NOTE").unwrap().into(), version: "1".into() }),
             ..Default::default()
         };
-        let picture = Picture { scene: scene.into(), asked: Cell::new(0), frames: 0, image: None };
+        let picture = Picture { scene: scene.into(), asked: Cell::new(0), frames: 0, image: None, window: None };
         match rust_glass::run(options, picture) {
             Ok(()) => say("ended"),
             Err(e) => say(&format!("could not start: {e}")),
@@ -235,6 +314,8 @@ mod scenes {
             .env("RUST_GLASS_TEST_SCENE", scene)
             .env("RUST_GLASS_TEST_NOTE", note)
             .env_remove("WGPU_BACKEND")
+            // Vulkan has no card to offer either.
+            .envs(scene.ends_with("without a card").then_some(("VK_LOADER_DRIVERS_DISABLE", "*")))
             .output();
         *FREE.lock().unwrap() += 1;
         NEXT.notify_one();
@@ -251,7 +332,7 @@ mod scenes {
         assert_eq!((usual.starts(), usual.drawn().len(), usual.code), (1, 1, Some(0)));
         assert_eq!(folder.text(), None, "nothing to remember when nothing happens");
         let usual = usual.drawn()[0];
-        let dx12 = usual.contains("Dx12");
+        let dx12 = usual.contains("Dx12") && !by_processor(usual);
 
         // The rest does not depend on each other.
         std::thread::scope(|all| {
@@ -262,12 +343,14 @@ mod scenes {
                 ("the driver refuses", all.spawn(|| refuses(usual))),
                 ("started twice", all.spawn(|| twice(usual))),
                 ("crash at the end", all.spawn(at_the_end)),
+                ("no graphics card", all.spawn(no_card)),
             ];
             if dx12 {
                 running.push(("crash at a pipeline", all.spawn(at_a_pipeline)));
                 if std::env::var_os("RUST_GLASS_TEST_WINDOW").is_some() {
                     running.push(("crash at a later pipeline", all.spawn(at_a_later_pipeline)));
                     running.push(("the device goes", all.spawn(device_goes)));
+                    running.push(("back from the tray", all.spawn(back_from_the_tray)));
                 }
             }
             let bad: Vec<_> = running.into_iter().filter_map(|(name, scene)| scene.join().is_err().then_some(name)).collect();
@@ -276,12 +359,18 @@ mod scenes {
         println!("all scenes went well");
     }
 
+    /// Whether a picture was drawn without a graphics card.
+    fn by_processor(drawn: &str) -> bool {
+        drawn.starts_with("Software") || drawn.contains(", Cpu, ")
+    }
+
     fn first_picture() {
         let folder = Folder::new("first-picture");
         let played = folder.play("crash in the first picture");
         if played.starts() == 1 {
             // Without a graphics card there is no driver that could crash.
-            return assert_eq!((played.drawn(), folder.text()), (vec!["Software"], None));
+            assert!(by_processor(played.drawn()[0]), "{:?}", played.said);
+            return assert_eq!(folder.text(), None);
         }
         assert_eq!(played.drawn(), ["Software, after a crash"], "{:?}", played.said);
         assert_eq!(folder.text().as_deref(), Some("1 software works\n"));
@@ -293,7 +382,7 @@ mod scenes {
     fn no_note() {
         let folder = Folder::new("no-note");
         let played = play("crash in the first picture", &folder.0.join("missing").join("graphics.txt"));
-        assert!(played.drawn()[0].starts_with("Software"), "{:?}", played.said);
+        assert!(by_processor(played.drawn()[0]), "{:?}", played.said);
         assert!(played.starts() <= 3, "{:?}", played.said);
     }
 
@@ -308,7 +397,7 @@ mod scenes {
         let folder = Folder::new("refuses");
         let played = folder.play("the driver refuses once");
         assert_eq!(played.starts(), 1, "no crash, so no new start: {:?}", played.said);
-        if usual.starts_with("Software") {
+        if by_processor(usual) {
             assert!(played.failed(), "{:?}", played.said);
         } else {
             assert!(!played.drawn().is_empty() && played.drawn()[0] != usual, "{:?}", played.said);
@@ -328,6 +417,16 @@ mod scenes {
         let played = folder.play("crash at the end");
         assert_eq!((played.starts(), played.code), (1, Some(CRASHED)), "{:?}", played.said);
         assert_eq!(folder.text(), None, "the graphics worked");
+    }
+
+    /// Nothing crashes there. The device that Windows has made of software stays, because overlays such as
+    /// RivaTuner go on using the first one they see. With a driver, the next start takes the card again.
+    fn no_card() {
+        let folder = Folder::new("no-card");
+        let played = folder.play("draw without a card");
+        assert_eq!((played.starts(), played.drawn().len(), played.code), (1, 1, Some(0)), "{:?}", played.said);
+        assert!(played.drawn()[0].starts_with("Microsoft Basic Render Driver"), "{:?}", played.said);
+        assert_eq!(folder.text(), None);
     }
 
     /// What the reports were about, for each of the pipelines there are when the first picture is drawn.
@@ -351,12 +450,26 @@ mod scenes {
         assert_eq!((played.starts(), played.drawn().len()), (2, 1), "{:?}", played.said);
         assert!(!played.drawn()[0].contains("Dx12"), "{:?}", played.said);
     }
+
+    /// A window that comes back after a while has all of its pipelines made again.
+    fn back_from_the_tray() {
+        let folder = Folder::new("tray");
+        let played = folder.play("back from the tray");
+        assert_eq!((played.starts(), played.drawn().len(), played.code), (1, 1, Some(0)), "{:?}", played.said);
+        assert!(played.said.contains(&"sleeps".to_owned()), "{:?}", played.said);
+        assert_eq!(folder.text(), None);
+        let played = folder.play("back from the tray, crash at pipeline 9");
+        assert!(played.said.contains(&"sleeps".to_owned()), "{:?}", played.said);
+        assert_eq!((played.starts(), played.drawn().len()), (2, 1), "{:?}", played.said);
+        assert!(!played.drawn()[0].contains("Dx12"), "{:?}", played.said);
+    }
+
     fn device_goes() {
         let folder = Folder::new("device-goes");
         let played = folder.play("later the device goes");
         let drawn = played.drawn();
         assert_eq!((played.starts(), drawn.len()), (1, 1), "it has to draw on: {:?}", played.said);
-        assert!(!drawn[0].starts_with("Software"), "{:?}", played.said);
+        assert!(!by_processor(drawn[0]), "{:?}", played.said);
         assert_eq!(folder.text(), None);
         let played = folder.play("later the device goes and the next one crashes");
         assert_eq!((played.starts(), played.drawn().len()), (2, 1), "{:?}", played.said);
