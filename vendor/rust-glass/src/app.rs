@@ -459,16 +459,18 @@ fn a_press_does_not_outlive_its_window() {
 /// Whether a hidden window is closed (not merely minimized).
 /// On macOS, a miniaturized window also reports `is_visible() == Some(false)`.
 fn is_closed_window(hidden: bool, has_live: bool, visible: Option<bool>, minimized: Option<bool>) -> bool {
-    hidden && (!has_live || (visible == Some(false) && minimized != Some(true)))
+    let miniaturized = cfg!(target_os = "macos") && minimized == Some(true);
+    hidden && (!has_live || visible == Some(false) && !miniaturized)
 }
 
 #[test]
 fn minimized_macos_window_is_not_treated_as_closed() {
     assert!(is_closed_window(true, false, None, None));
     assert!(is_closed_window(true, true, Some(false), Some(false)));
-    assert!(!is_closed_window(true, true, Some(false), Some(true)));
     assert!(!is_closed_window(true, true, Some(true), Some(true)));
     assert!(!is_closed_window(false, true, Some(true), Some(false)));
+    // Closed while it was minimized, or only miniaturized on macOS.
+    assert_eq!(is_closed_window(true, true, Some(false), Some(true)), !cfg!(target_os = "macos"));
 }
 
 /// How long a window has to be out of sight before its memory is given back.
@@ -929,6 +931,11 @@ impl<A: App> Host<A> {
     fn hide(&mut self, el: &ActiveEventLoop) {
         if !hides_by_closing(el) {
             if let Some(l) = &self.live {
+                // winit misses it when another program minimizes the window, and would then
+                // leave it as small as that for good.
+                if cfg!(windows) && l.window.is_minimized() == Some(true) {
+                    l.window.set_minimized(true);
+                }
                 l.window.set_visible(false);
             }
             return;
@@ -1335,6 +1342,10 @@ impl<A: App> Host<A> {
                     // X11 says a moment later that the window is there.
                     self.away = None;
                     self.reopen(el);
+                    #[cfg(windows)]
+                    if let Some(l) = self.live.as_ref().filter(|l| self.asleep && l.window.is_minimized() == Some(true)) {
+                        unminimize_hidden(&l.window);
+                    }
                     // The first picture is there before the window is.
                     if self.wake() {
                         let begun = Instant::now();
@@ -1828,6 +1839,26 @@ fn fit_on_screen(window: &Window, placed: bool) {
         let y = at.y + (area.height.saturating_sub(h + reserve / 2) / 3) as i32;
         window.set_outer_position(PhysicalPosition::new(x, y));
     }
+}
+
+/// Gives a window that was closed while it was minimized its size back, before there is anything
+/// to see in it. winit shows it for a moment on the way, which the cloak hides.
+#[cfg(windows)]
+fn unminimize_hidden(window: &Window) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const i32, size: u32) -> i32;
+    }
+    const CLOAK: u32 = 13;
+    let cloak = |on: i32| {
+        if let Ok(RawWindowHandle::Win32(h)) = window.window_handle().map(|h| h.as_raw()) {
+            unsafe { DwmSetWindowAttribute(h.hwnd.get(), CLOAK, &on, 4) };
+        }
+    };
+    cloak(1);
+    window.set_minimized(false);
+    cloak(0);
 }
 
 #[cfg(target_os = "windows")]

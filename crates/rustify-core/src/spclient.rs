@@ -1212,9 +1212,9 @@ impl SpClient {
         Ok((chosen.format, enc))
     }
 
-    /// Fetches what the first track of a session would otherwise wait for.
+    /// Fetches what the first track of a session would otherwise wait for. The engine is not part of
+    /// it: it stays in memory until the app ends, and loads next to the requests for that track.
     pub async fn warm_up(&self) {
-        crate::playplay::preload();
         let _ = self.client_token_cached().await;
     }
 

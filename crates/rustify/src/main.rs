@@ -1022,7 +1022,8 @@ fn report_startup_error(error: &str) {
 /// A minimized window still has its painted content while unminimizing, even on macOS
 /// where `NSWindow.isVisible` is `false` while miniaturized.
 fn reveal_on_show(has_window: bool, visible: Option<bool>, minimized: Option<bool>) -> bool {
-    minimized != Some(true) && (!has_window || visible == Some(false))
+    let miniaturized = cfg!(target_os = "macos") && minimized == Some(true);
+    !has_window || visible == Some(false) && !miniaturized
 }
 
 #[test]
@@ -1030,7 +1031,8 @@ fn only_hidden_windows_replay_the_reveal_on_show() {
     assert!(reveal_on_show(false, None, None));
     assert!(reveal_on_show(true, Some(false), Some(false)));
     assert!(reveal_on_show(true, Some(false), None));
-    assert!(!reveal_on_show(true, Some(false), Some(true)), "macOS miniaturized window");
+    // Closed while it was minimized, or only miniaturized on macOS.
+    assert_eq!(reveal_on_show(true, Some(false), Some(true)), !cfg!(target_os = "macos"));
     assert!(!reveal_on_show(true, Some(true), Some(true)));
     assert!(!reveal_on_show(true, Some(true), Some(false)));
     assert!(!reveal_on_show(true, None, None));
