@@ -18,7 +18,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::paint::{ANY_IMAGE, Cmd, DrawData, GShapeInst, GlassInst, ImageId, MaskInst, SOFT_IMAGE, ShapeInst};
+use crate::paint::{
+    ANY_IMAGE, Cmd, DrawData, GShapeInst, GlassInst, ImageId, LEANING, MaskInst, SOFT_IMAGE, ShapeInst,
+};
 use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 
 /// Format of the scene. With its two bits of alpha the scene is opaque.
@@ -476,7 +478,15 @@ fn glass_body(data: &DrawData, g: &GlassInst) -> Px {
 
 /// Where a shape can draw, before its clip.
 fn shape_extent(s: &ShapeInst) -> Px {
-    let e = s.soft * 2.5 + s.stroke + 1.0;
+    let mut e = s.soft * 2.5 + s.stroke + 1.0;
+    let side = (s.rect[2] - s.rect[0]).abs().max((s.rect[3] - s.rect[1]).abs());
+    // As in `Painter::push`: the corners of a turned one and the near side of a leaning one.
+    if s.turn != 0.0 {
+        e = e * 1.5 + 0.5 * side;
+    }
+    if s.kind == LEANING {
+        e += 0.25 * side;
+    }
     Px {
         x0: s.rect[0].min(s.rect[2]) - e,
         y0: s.rect[1].min(s.rect[3]) - e,
@@ -806,6 +816,27 @@ struct Plan {
     spare: Vec<Pass>,
 }
 
+impl Plan {
+    /// Leaves out the shapes that lie in none of the areas, and the first `below`, which the bed shows.
+    fn cut(&mut self, areas: &Areas, below: usize) {
+        let mut kept = 0;
+        for item in self.passes.iter_mut().flat_map(|p| &mut p.items) {
+            let Item::Shapes { start, end, .. } = item else { continue };
+            let first = kept;
+            for i in *start as usize..*end as usize {
+                let s = self.shapes[i];
+                let r = shape_extent(&s).intersect(&Px::new(s.clip));
+                if i >= below && areas.iter().any(|a| a.intersects(&r)) {
+                    self.shapes[kept] = s;
+                    kept += 1;
+                }
+            }
+            (*start, *end) = (first as u32, kept as u32);
+        }
+        self.shapes.truncate(kept);
+    }
+}
+
 const TILE: f32 = 8.0;
 
 /// Highest pass that has drawn into each tile (plus one), and the pass whose
@@ -925,7 +956,7 @@ impl Bed {
 /// What the renderer did in the last frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
-    /// Render passes. Glass needs a pass to read what is below it.
+    /// Render passes that drew the window. Glass that reads what is below it needs another one.
     pub passes: u32,
     /// Pixels copied for glass to read, in total.
     pub captured_px: u64,
@@ -2203,9 +2234,9 @@ impl Renderer {
     }
 
     /// Draws shapes, switching to the soft image pipeline for their kind.
-    fn draw_shape_range<'a>(
-        &'a self,
-        rp: &mut wgpu::RenderPass<'a>,
+    fn draw_shape_range(
+        &self,
+        rp: &mut wgpu::RenderPass<'_>,
         shapes: &[ShapeInst],
         start: u32,
         end: u32,
@@ -2267,6 +2298,12 @@ impl Renderer {
             areas.iter().any(|a| a.x0 <= 0.0 && a.y0 <= 0.0 && a.x1 >= screen.x1 && a.y1 >= screen.y1);
         let large = areas.area() >= screen.area() * 0.25;
         let (bedded, lay) = if nothing { (0, false) } else { self.lay_bed(&plan, &screen, large) };
+        // A part of the window needs only what lies there. While the bed itself is drawn, all stays.
+        let cut = !whole && !lay;
+        if cut {
+            plan.cut(&areas, bedded);
+        }
+        let below = if cut { 0 } else { bedded as u32 };
         // A part of the window is cleared by a rectangle in the clear color,
         // drawn first in the first pass.
         let mut backing = data.clear;
@@ -2314,7 +2351,7 @@ impl Renderer {
             }
         }
         for p in &plan.passes {
-            for u in &p.glass {
+            for u in p.glass.iter().filter(|u| areas.iter().any(|a| u.drawn.intersects(a))) {
                 let g = &mut glasses[u.index as usize];
                 let Some(r) = self.half.then(|| interior(data, g, data.ppp)).flatten() else { continue };
                 g.interior = [r.x0, r.y0, r.x1, r.y1];
@@ -2432,7 +2469,7 @@ impl Renderer {
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let time_this = self.timing.as_ref().filter(|t| t.state.load(Ordering::Acquire) == 0);
         let mut fs = FrameStats {
-            passes: passes.len() as u32,
+            passes: 0,
             shapes: if nothing { 0 } else { plan.shapes.len() as u32 },
             glasses: data.glasses.len() as u32,
             gpu_ms: self.frame_stats.gpu_ms,
@@ -2479,10 +2516,13 @@ impl Renderer {
             }
         }
 
+        // The pass that draws into the scene stays open until glass has to read what is there so far.
+        let mut open: Option<wgpu::RenderPass<'static>> = None;
         for (pi, p) in passes.iter().enumerate() {
             let level = t.levels.get(pi).and_then(Option::as_ref);
             copied.clear();
-            if let Some(lv) = level {
+            if let Some(lv) = level.filter(|_| !capture_ranges[pi].is_empty()) {
+                open = None;
                 for cap in &captures[capture_ranges[pi].clone()] {
                     let c = cap.rect;
                     let align = |v: f32| (v.max(0.0) as u32) / PAD * PAD;
@@ -2557,8 +2597,10 @@ impl Renderer {
             }
             // The insides of this pass at half resolution, inside the changed
             // area grown by the reach of the filter that scales them up.
-            let halves = level.is_some() && p.glass.iter().any(|u| half_shapes[u.index as usize] != u32::MAX);
+            let halves = level.is_some()
+                && p.glass.iter().any(|u| half_shapes[u.index as usize] != u32::MAX);
             if halves {
+                open = None;
                 let (hw, hh) = (t.tex.0 / 2, t.tex.1 / 2);
                 if hw > 0 && hh > 0 {
                     let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2599,23 +2641,27 @@ impl Renderer {
             } else {
                 wgpu::LoadOp::Load
             };
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("scene"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.scene_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
-                })],
-                timestamp_writes: match (time_this, pi) {
-                    (Some(tm), 0) => Some(wgpu::RenderPassTimestampWrites {
-                        query_set: &tm.set,
-                        beginning_of_pass_write_index: Some(0),
-                        end_of_pass_write_index: None,
-                    }),
-                    _ => None,
-                },
-                ..Default::default()
+            let rp = open.get_or_insert_with(|| {
+                fs.passes += 1;
+                let pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("scene"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &t.scene_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                    })],
+                    timestamp_writes: match (time_this, pi) {
+                        (Some(tm), 0) => Some(wgpu::RenderPassTimestampWrites {
+                            query_set: &tm.set,
+                            beginning_of_pass_write_index: Some(0),
+                            end_of_pass_write_index: None,
+                        }),
+                        _ => None,
+                    },
+                    ..Default::default()
+                });
+                pass.forget_lifetime()
             });
             let mut mode = 0;
             for area in areas.iter() {
@@ -2641,14 +2687,14 @@ impl Renderer {
                     match *item {
                         Item::Shapes { start, end, image } => {
                             // What the bed shows is there.
-                            let start = if bed.is_some() { start.max(bedded as u32) } else { start };
+                            let start = start.max(below);
                             if start >= end {
                                 continue;
                             }
                             let img = self.images.get(&image.0).or_else(|| self.images.get(&ANY_IMAGE.0));
                             if let Some((_, g)) = img {
                                 rp.set_bind_group(2, g, &[]);
-                                self.draw_shape_range(&mut rp, &plan.shapes, start, end, &mut mode);
+                                self.draw_shape_range(rp, &plan.shapes, start, end, &mut mode);
                             }
                         }
                         Item::Glass(index) => {
@@ -2681,6 +2727,8 @@ impl Renderer {
                 }
             }
         }
+
+        drop(open);
 
         if let Some(target) = target {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {

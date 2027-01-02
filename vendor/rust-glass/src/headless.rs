@@ -328,10 +328,12 @@ mod tests {
                 p.gradient(all, 0., top.fade(0.4), Color::black(0.6), vec2(0.3, 1.));
                 p.gradient(all, 0., Color::black(0.3), Color::black(0.), vec2(0., 1.));
                 for i in 0..12 {
-                    let y = i as f32 * 40. - (n % 90) as f32 * 1.7;
+                    let y = i as f32 * 40. - (n.min(100) % 90) as f32 * 1.7;
                     p.shadow(Rect::from_min_size(vec2(20., y), vec2(300., 30.)), 8., 6., Color::black(0.4));
                     p.fill(Rect::from_min_size(vec2(20., y), vec2(300., 30.)), 8., Color::white(0.1 + 0.05 * i as f32));
                 }
+                // When the page has come to rest, only this grows, out of reach of the glass.
+                p.fill(Rect::from_min_size(vec2(580., 20.), vec2(40., 104. + n.max(100) as f32 - 100.)), 8., Color::WHITE);
                 let mut g = Glass::new(Rect::from_min_size(vec2(60., 40.), vec2(200., 110.)), 20., ctx.theme.regular);
                 ctx.prepare_glass(Id::new("pane"), &mut g, false);
                 ctx.background().glass(&g)
@@ -339,15 +341,15 @@ mod tests {
         }
         for see_through in [false, true] {
             let run = |full: bool| {
-                let mut host = Headless::with(400, 200, 1., see_through).unwrap();
+                let mut host = Headless::with(640, 200, 1., see_through).unwrap();
                 host.set_full_redraw(full);
                 let pixels = (0..16u32).flat_map(|i| [(i * 16) as u8, (255 - i * 9) as u8, 120, 255]).collect();
                 let mut page = Layers(host.ctx.add_image(4, 4, pixels), 0);
                 let mut out = Vec::new();
-                for n in 0..100 {
+                for n in 0..125 {
                     // The light of the glass follows the pointer.
                     host.step(&mut page, 0.016, &[Event::PointerMoved(vec2(n as f32 * 4., 30.))]);
-                    out.push((host.pixels(), host.info.gpu.kept));
+                    out.push((host.pixels(), host.info.gpu.kept, host.info.gpu.shapes));
                 }
                 out
             };
@@ -356,6 +358,65 @@ mod tests {
             for (n, (a, b)) in kept.iter().zip(&whole).enumerate() {
                 assert!(a.0 == b.0, "frame {n}, see through {see_through}");
             }
+            // Once the glass is still: the bar and what clears its place, but nothing of what is kept.
+            let drawn: Vec<_> = kept[115..].iter().map(|f| (f.1, f.2)).collect();
+            assert!(drawn.iter().all(|f| f.0 >= 3 && f.1 == 2), "{drawn:?}");
+        }
+    }
+
+    /// Something small that moves on a busy page with glass on glass: only what lies there is sent
+    /// and drawn, in one go, and it looks as if all of it had been.
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn a_frame_drawn_in_part_takes_only_what_lies_there() {
+        struct Busy(crate::ImageId, u32);
+        impl App for Busy {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                self.1 += 1;
+                // Too seldom to be drawn on top of the page.
+                let (all, n) = (ctx.screen, (self.1 / 10) as f32);
+                let whole = Rect::from_min_size(Vec2::ZERO, vec2(1., 1.));
+                let mut p = ctx.background();
+                p.fill(all, 0., Color::hex(0x203040));
+                for i in 0..600 {
+                    let at = vec2((i % 40) as f32 * 20., (i / 40) as f32 * 40.);
+                    p.fill(Rect::from_min_size(at, vec2(15., 30.)), 4., Color::hex(0x204080 + i * 0x010301));
+                }
+                // They reach further than the place they are given: into the ones that are drawn again.
+                p.turned(0.785, |p| p.fill(Rect::from_min_size(vec2(372., 200.), vec2(120., 120.)), 0., Color::hex(0xff8000)));
+                p.turned(0.785, |p| p.image(Rect::from_min_size(vec2(560., 200.), vec2(120., 120.)), 0., self.0, whole, Color::WHITE));
+                p.leaning(Rect::from_min_size(vec2(516., 350.), vec2(120., 120.)), self.0, whole, Color::WHITE, vec2(0., 0.5), 100., 1., 0.);
+                for (k, x, y, w, h) in [(0, 40., 40., 260., 160.), (1, 60., 60., 120., 60.), (2, 70., 70., 60., 30.)] {
+                    let r = Rect::from_min_size(vec2(x, y), vec2(w, h));
+                    let mut g = Glass::new(r, 12., Material { blur: 6., ..ctx.theme.regular });
+                    ctx.prepare_glass(Id::new("pane").with(k), &mut g, false);
+                    ctx.background().glass(&g);
+                    ctx.background().fill(Rect::from_min_size(r.min + vec2(8., 8.), vec2(20., 6.)), 2., Color::WHITE);
+                }
+                for y in [262., 490.] {
+                    ctx.background().fill(Rect::from_min_size(vec2(512., y), vec2(4. + (n * 3.) % 24., 6.)), 3., Color::WHITE)
+                }
+            }
+        }
+        let run = |full: bool| {
+            let mut host = Headless::new(800, 600, 1.).unwrap();
+            host.set_full_redraw(full);
+            let pixels = (0..16u32).flat_map(|i| [(i * 16) as u8, (255 - i * 9) as u8, 120, 255]).collect();
+            let mut page = Busy(host.ctx.add_image(4, 4, pixels), 0);
+            let mut out = Vec::new();
+            for n in 1..90 {
+                host.step(&mut page, 0.016, &[]);
+                if n > 40 && n % 10 == 0 {
+                    out.push((host.pixels(), host.info.gpu))
+                }
+            }
+            out
+        };
+        let (part, whole) = (run(false), run(true));
+        for (n, (a, b)) in part.iter().zip(&whole).enumerate() {
+            assert!(a.0 == b.0, "frame {n}");
+            assert!(b.1.shapes > 600 && b.1.passes == 4, "{:?}", b.1);
+            assert!((1..=2 * 64 * 64).contains(&a.1.redrawn_px) && a.1.shapes < 40 && a.1.passes == 1, "{:?}", a.1);
         }
     }
 
