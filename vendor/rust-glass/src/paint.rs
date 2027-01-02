@@ -133,9 +133,19 @@ pub(crate) struct LayerList {
     order: Vec<(bool, u32, ImageId)>,
 }
 
+/// Where a layer starts in a [`DrawData`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LayerStart {
+    pub layer: usize,
+    /// Its first shape.
+    pub shapes: usize,
+}
+
 /// Flattened frame, consumed by the renderer.
 #[derive(Default)]
 pub(crate) struct DrawData {
+    /// The layers, the lowest first.
+    pub layers: Vec<LayerStart>,
     pub shapes: Vec<ShapeInst>,
     pub glasses: Vec<GlassInst>,
     pub gshapes: Vec<GShapeInst>,
@@ -216,6 +226,7 @@ impl Paint {
             l.order.clear();
         }
         let d = &mut self.data;
+        d.layers.clear();
         d.shapes.clear();
         d.glasses.clear();
         d.gshapes.clear();
@@ -235,6 +246,7 @@ impl Paint {
         let d = &mut self.data;
         for &li in order {
             let l = &self.layers[li];
+            d.layers.push(LayerStart { layer: li, shapes: d.shapes.len() });
             for &(is_glass, idx, image) in &l.order {
                 if is_glass {
                     let (g, key) = l.glasses[idx as usize];

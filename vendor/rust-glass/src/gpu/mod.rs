@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use bytemuck::{Pod, Zeroable};
 
 use crate::paint::{
-    ANY_IMAGE, Cmd, DrawData, GShapeInst, GlassInst, ImageId, LEANING, MaskInst, SOFT_IMAGE, ShapeInst,
+    ANY_IMAGE, Cmd, DrawData, GShapeInst, GlassInst, ImageId, LEANING, LayerStart, MaskInst, SOFT_IMAGE, ShapeInst,
 };
 use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 
@@ -506,6 +506,30 @@ fn hash_bytes(h: u64, bytes: &[u8]) -> u64 {
     h
 }
 
+/// Hash of all that makes a shape look as it does. `masks` are the hashes of the masks.
+fn look_of(s: &ShapeInst, masks: &[u64], image: ImageId) -> u64 {
+    let mask = if s.mask == 0 { 0 } else { masks.get(s.mask as usize - 1).copied().unwrap_or(1) };
+    hash_bytes(mask ^ image.0 as u64, bytemuck::bytes_of(s))
+}
+
+/// Hash of all a frame is made of besides its shapes. `images` tells whether images came or went.
+fn rest_of(data: &DrawData, images: [u32; 2]) -> u64 {
+    let counts = [data.cmds.len(), data.masks.len(), data.glasses.len(), data.gshapes.len()].map(|n| n as u32);
+    let mut h = hash_bytes(0, bytemuck::cast_slice(&[images, [counts[0], counts[1]], [counts[2], counts[3]]]));
+    for cmd in &data.cmds {
+        let cmd = match *cmd {
+            Cmd::Shapes { start, end, image } => [0, start, end, image.0],
+            Cmd::Glass { index, probe } => [1, index, probe, 0],
+        };
+        h = hash_bytes(h, bytemuck::cast_slice(&cmd));
+    }
+    h = hash_bytes(h, bytemuck::cast_slice(&data.masks));
+    h = hash_bytes(h, bytemuck::cast_slice(&data.glasses));
+    h = hash_bytes(h, bytemuck::cast_slice(&data.gshapes));
+    h = hash_bytes(h, bytemuck::cast_slice(&data.clear));
+    hash_bytes(h, bytemuck::cast_slice(&[data.light[0], data.light[1], data.ppp]))
+}
+
 const DAMAGE_TILE: f32 = 32.0;
 /// Most areas a frame is drawn again in.
 const MAX_AREAS: usize = 4;
@@ -708,10 +732,7 @@ impl Damage {
                         for s in &plan.shapes[start as usize..end as usize] {
                             let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
                             if !r.empty() {
-                                let item = hash_bytes(
-                                    mask(&self.masks, s.mask) ^ image.0 as u64,
-                                    bytemuck::bytes_of(s),
-                                );
+                                let item = look_of(s, &self.masks, image);
                                 self.mark(&r, item);
                             }
                         }
@@ -953,6 +974,216 @@ impl Bed {
     }
 }
 
+/// Which of 64 by 64 parts of the window hold something. Says quickly that nothing is somewhere.
+struct Parts {
+    rows: [u64; 64],
+    size: [f32; 2],
+}
+
+impl Parts {
+    fn of(screen: &Px) -> Self {
+        Self { rows: [0; 64], size: [screen.x1 / 64.0, screen.y1 / 64.0] }
+    }
+    /// The rows `r` lies in, and its columns as bits.
+    fn span(&self, r: &Px) -> (std::ops::RangeInclusive<usize>, u64) {
+        let at = |v: f32, k: usize| ((v / self.size[k]).max(0.0) as usize).min(63);
+        let (x0, x1) = (at(r.x0, 0), at(r.x1, 0));
+        (at(r.y0, 1)..=at(r.y1, 1), (u64::MAX >> (63 - (x1 - x0))) << x0)
+    }
+    fn add(&mut self, r: &Px) {
+        let (rows, columns) = self.span(r);
+        self.rows[rows].iter_mut().for_each(|row| *row |= columns);
+    }
+    fn hold(&self, r: &Px) -> bool {
+        let (rows, columns) = self.span(r);
+        self.rows[rows].iter().any(|row| row & columns != 0)
+    }
+}
+
+/// The largest shape that is drawn on top of the finished picture, in square points: a letter of a big title.
+const AFLOAT_LARGEST: f32 = 4096.0;
+/// A shape gets warmer by this with every frame that changes it, up to four times as much, and cools by one in
+/// every other. From twice as much on it is drawn on top.
+const AFLOAT_WARMER: u8 = 8;
+/// Marks a shape drawn on top in its warmth. Only every 16th frame looks which ones have cooled down, so a word
+/// goes back into the scene in one piece and not letter by letter.
+const AFLOAT: u8 = 0x80;
+
+/// Small things that keep moving, like falling snow, the bars of a level meter or the word being sung.
+/// In the scene, all that lies below each of them is drawn again with it in every frame, glass too. With many of
+/// them that is the whole window. Instead they are drawn on top of the finished picture, where they cost no more than
+/// themselves, and the scene stays as it is. What lies above them comes along.
+#[derive(Default)]
+struct Afloat {
+    /// Whether each shape of this frame is drawn on top, and of the last one.
+    up: Vec<bool>,
+    was_up: Vec<bool>,
+    /// The shapes on top, in order, where the ones with each image end, and the pixels they take.
+    shapes: Vec<ShapeInst>,
+    runs: Vec<(ImageId, u32)>,
+    area: f32,
+    /// What they look like.
+    seen: u64,
+    /// Which shapes are not the ones that were in their place, and the hash of the rest of the frame.
+    moved: Vec<u32>,
+    rest: u64,
+    /// All shapes of the last frame, and how warm each is in this frame and was in the last one.
+    last: Vec<ShapeInst>,
+    layers: Vec<LayerStart>,
+    warmth: [Vec<u8>; 2],
+    frame: u32,
+    /// Lists [`Self::find`] fills, kept from frame to frame.
+    list: Vec<(usize, Px)>,
+    stays: Vec<(usize, Px)>,
+}
+
+impl Afloat {
+    /// Finds out which shapes keep moving.
+    fn feel(&mut self, data: &DrawData) {
+        self.warmth.swap(0, 1);
+        let [warmth, before] = &mut self.warmth;
+        warmth.clear();
+        self.moved.clear();
+        self.frame = self.frame.wrapping_add(1);
+        let look = self.frame.is_multiple_of(16);
+        for (k, l) in data.layers.iter().enumerate() {
+            let end = data.layers.get(k + 1).map_or(data.shapes.len(), |n| n.shapes);
+            let new = &data.shapes[l.shapes..end];
+            let old = self.layers.iter().position(|o| o.layer == l.layer).map_or(0..0, |k| {
+                self.layers[k].shapes..self.layers.get(k + 1).map_or(self.last.len(), |n| n.shapes)
+            });
+            let (old, before) = (&self.last[old.clone()], &before[old]);
+            for (i, s) in new.iter().enumerate() {
+                // Counted from the start of its layer or from the end, as something between them may have come or gone.
+                let back = (i + old.len()).wrapping_sub(new.len());
+                let same = |j: &usize| old.get(*j).is_some_and(|o| bytemuck::bytes_of(o) == bytemuck::bytes_of(s));
+                let was = [i, back].into_iter().find(same);
+                if was != Some(i) {
+                    self.moved.push((l.shapes + i) as u32);
+                }
+                // One that moves could have been either of them.
+                let warm = |j: usize| before.get(j).copied().unwrap_or(0);
+                let warm = was.map_or_else(|| warm(i).max(warm(back)), warm);
+                let (up, warm) = (warm & AFLOAT, warm & !AFLOAT);
+                warmth.push(if was.is_none() {
+                    let warm = (warm + AFLOAT_WARMER).min(4 * AFLOAT_WARMER);
+                    if warm >= 2 * AFLOAT_WARMER { warm | AFLOAT } else { warm | up }
+                } else {
+                    let warm = warm.saturating_sub(1);
+                    if look && warm < 2 * AFLOAT_WARMER { warm } else { warm | up }
+                });
+            }
+        }
+        warmth.resize(data.shapes.len(), 0);
+        self.last.clear();
+        self.last.extend_from_slice(&data.shapes);
+        self.layers.clone_from(&data.layers);
+    }
+
+    /// Chooses the shapes of this frame to draw on top. Which ones are makes no difference to the picture, only
+    /// to what it costs. None of them lies in one of the `corners` of the window, which are cut off when it is shown.
+    /// Returns whether all the others are as they were, and so is the scene. `rest` is the hash of the rest of the frame.
+    fn find(&mut self, data: &DrawData, screen: &Px, corners: &[Px], rest: u64) -> bool {
+        let same = std::mem::replace(&mut self.rest, rest) == rest;
+        let same = same && self.layers == data.layers && self.last.len() == data.shapes.len();
+        self.feel(data);
+        std::mem::swap(&mut self.up, &mut self.was_up);
+        self.up.clear();
+        self.up.resize(data.shapes.len(), false);
+        self.area = 0.0;
+        let (list, stays) = (&mut self.list, &mut self.stays);
+        list.clear();
+        stays.clear();
+        let largest = AFLOAT_LARGEST * data.ppp * data.ppp;
+        // A bit more once it is so, not to go back and forth.
+        let most = screen.area() * if self.shapes.is_empty() { 0.04 } else { 0.06 };
+        let (mut area, mut parts) = (0.0, Parts::of(screen));
+        // What lies above one of them has to come along. Where it cannot, because it is large or glass that shows what
+        // is below it, it is noted with the number of those it lies above.
+        for cmd in &data.cmds {
+            match *cmd {
+                Cmd::Shapes { start, end, .. } => {
+                    for i in start as usize..end as usize {
+                        let (s, moves) = (&data.shapes[i], self.warmth[0][i] & AFLOAT != 0);
+                        if !moves && list.is_empty() {
+                            continue;
+                        }
+                        let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(screen);
+                        let above = || parts.hold(&r) && list.iter().any(|(_, o)| o.intersects(&r));
+                        if r.empty() || !moves && !above() {
+                            continue;
+                        }
+                        if s.kind == SOFT_IMAGE || r.area() > largest {
+                            stays.push((list.len(), r));
+                            continue;
+                        }
+                        area += r.area();
+                        parts.add(&r);
+                        list.push((i, r));
+                    }
+                }
+                Cmd::Glass { index, probe } if !list.is_empty() => {
+                    let r = glass_region(data, &data.glasses[index as usize], probe != u32::MAX, screen);
+                    stays.push((list.len(), r));
+                }
+                Cmd::Glass { .. } => {}
+            }
+            if area > most {
+                list.clear();
+                break;
+            }
+        }
+        stays.extend(corners.iter().map(|r| (usize::MAX, *r)));
+        // From the highest one down: what lies below something that stays has to stay too.
+        let mut held = 0;
+        for (n, (i, r)) in list.iter().enumerate().rev() {
+            while held < stays.len() && stays[stays.len() - 1 - held].0 > n {
+                held += 1;
+            }
+            if stays[stays.len() - held..].iter().any(|(_, o)| o.intersects(r)) {
+                stays.push((usize::MAX, *r));
+                held += 1;
+            } else {
+                self.up[*i] = true;
+                self.area += r.area();
+            }
+        }
+        same && self.up == self.was_up && self.moved.iter().all(|i| self.up[*i as usize])
+    }
+
+    /// Takes the chosen shapes out of `data`, and returns whether they look different from the last frame. `masks` are the
+    /// hashes of the masks. An image that is not `there` any more shows nothing.
+    fn take(&mut self, data: &DrawData, masks: &[u64], there: impl Fn(ImageId) -> bool) -> bool {
+        self.shapes.clear();
+        self.runs.clear();
+        let mut seen = 0u64;
+        for cmd in &data.cmds {
+            let Cmd::Shapes { start, end, image } = *cmd else { continue };
+            let image = if there(image) { image } else { ANY_IMAGE };
+            for i in (start as usize..end as usize).filter(|&i| self.up[i]) {
+                let s = data.shapes[i];
+                seen = (seen.rotate_left(7) ^ look_of(&s, masks, image)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                self.shapes.push(s);
+                match self.runs.last_mut() {
+                    Some((last, end)) if *last == image => *end += 1,
+                    _ => self.runs.push((image, self.shapes.len() as u32)),
+                }
+            }
+        }
+        std::mem::replace(&mut self.seen, seen) != seen
+    }
+}
+
+/// Where a glass element is drawn and what it reads.
+fn glass_region(data: &DrawData, g: &GlassInst, probe: bool, screen: &Px) -> Px {
+    let clip = Px::new(g.clip).intersect(screen);
+    let (b, drawn) = (glass_body(data, g).grow(1.0).intersect(&clip), Px::new(g.bounds).intersect(&clip));
+    if b.empty() || drawn.empty() {
+        return Px::NONE;
+    }
+    b.grow(glass_reach(g, &b, probe, data.ppp).1).intersect(screen).union(&drawn)
+}
+
 /// What the renderer did in the last frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
@@ -969,7 +1200,7 @@ pub struct FrameStats {
     pub gpu_ms: Option<f32>,
     /// GPU time of the last measured frame, not smoothed.
     pub gpu_ms_last: Option<f32>,
-    /// Pixels drawn again. Only the part of the window that changed is drawn.
+    /// Pixels drawn again. Only the part of the window that changed is drawn, and what moves on top of it.
     pub redrawn_px: u64,
     /// Shapes at the bottom that did not change for a while, and came from the picture kept of them.
     pub kept: u32,
@@ -1044,11 +1275,13 @@ struct Level {
 struct Growable {
     buffer: wgpu::Buffer,
     label: &'static str,
+    /// Hash of what [`Self::write_new`] wrote last.
+    holds: u64,
 }
 
 impl Growable {
     fn new(device: &wgpu::Device, label: &'static str, size: u64) -> Self {
-        Self { buffer: Self::make(device, label, size), label }
+        Self { buffer: Self::make(device, label, size), label, holds: 0 }
     }
     fn make(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
@@ -1057,6 +1290,11 @@ impl Growable {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
+    }
+    /// [`Self::write`] for a short list that is mostly the same as in the last frame, and there already.
+    fn write_new<T: Pod>(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &[T]) -> bool {
+        let hash = hash_bytes(data.len() as u64 + 1, bytemuck::cast_slice(data));
+        std::mem::replace(&mut self.holds, hash) != hash && self.write(device, queue, data)
     }
     /// Returns true when the buffer was reallocated.
     fn write<T: Pod>(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &[T]) -> bool {
@@ -1083,6 +1321,10 @@ pub struct Renderer {
     shape_pipe: wgpu::RenderPipeline,
     /// Made on first use: older AMD drivers crash while compiling the soft image shader.
     soft_pipe: Option<wgpu::RenderPipeline>,
+    /// Draws shapes on top of the finished picture, see [`Afloat`]. Made on first use.
+    top_pipe: Option<wgpu::RenderPipeline>,
+    /// The format of the finished picture.
+    output: wgpu::TextureFormat,
     clear_pipe: wgpu::RenderPipeline,
     glass_pipe: wgpu::RenderPipeline,
     half_pipe: wgpu::RenderPipeline,
@@ -1098,6 +1340,8 @@ pub struct Renderer {
     stats_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     globals: wgpu::Buffer,
+    /// Hash of what they were last written with.
+    globals_hold: u64,
     shapes: Growable,
     glasses: Growable,
     gshapes: Growable,
@@ -1121,6 +1365,7 @@ pub struct Renderer {
     timing: Option<Timing>,
     grid: Grid,
     damage: Damage,
+    afloat: Afloat,
     bed: Bed,
     /// Goes up with every picture of a video, which keeps its number.
     video_turn: u64,
@@ -1451,6 +1696,8 @@ impl Renderer {
             shaders,
             shape_pipe,
             soft_pipe: None,
+            top_pipe: None,
+            output,
             clear_pipe,
             glass_pipe,
             half_pipe,
@@ -1466,6 +1713,7 @@ impl Renderer {
             stats_layout,
             sampler,
             globals,
+            globals_hold: 0,
             shapes,
             glasses,
             gshapes,
@@ -1488,6 +1736,7 @@ impl Renderer {
             timing,
             grid: Grid::default(),
             damage: Damage::default(),
+            afloat: Afloat::default(),
             bed: Bed::default(),
             video_turn: 0,
             full_redraw: std::env::var_os("RUST_GLASS_FULL_REDRAW").is_some_and(|v| v != "0"),
@@ -1955,12 +2204,12 @@ impl Renderer {
     #[cfg(test)]
     fn plan(data: &DrawData, screen: Px, grid: &mut Grid) -> Plan {
         let mut plan = Plan::default();
-        Self::plan_into(data, screen, grid, &mut plan);
+        Self::plan_into(data, &[], screen, grid, &mut plan);
         plan
     }
 
-    /// Plans into `plan`, reusing what it holds from the last frame.
-    fn plan_into(data: &DrawData, screen: Px, grid: &mut Grid, plan: &mut Plan) {
+    /// Plans into `plan`, reusing what it holds from the last frame. Shapes drawn on top, which `up` tells, are left out.
+    fn plan_into(data: &DrawData, up: &[bool], screen: Px, grid: &mut Grid, plan: &mut Plan) {
         grid.reset(screen, data.ppp);
         let Plan { passes, shapes, pass_shapes, spare } = plan;
         for mut p in passes.drain(..) {
@@ -1987,9 +2236,10 @@ impl Renderer {
         for cmd in &data.cmds {
             match *cmd {
                 Cmd::Shapes { start, end, image } => {
-                    for s in &data.shapes[start as usize..end as usize] {
+                    for i in start as usize..end as usize {
+                        let s = &data.shapes[i];
                         let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
-                        if r.empty() {
+                        if r.empty() || up.get(i) == Some(&true) {
                             continue;
                         }
                         let (drawn, shade) = grid.query(&r);
@@ -2128,24 +2378,42 @@ impl Renderer {
         self.ensure_targets(w, h);
         let tex = self.targets.as_ref().unwrap().tex;
         let screen = Px { x0: 0.0, y0: 0.0, x1: tex.0 as f32, y1: tex.1 as f32 };
-        let mut grid = std::mem::take(&mut self.grid);
+        // The Mac may show the picture in two parts.
+        let still = if self.full_redraw || self.output.is_srgb() || cfg!(target_os = "macos") {
+            self.afloat = Afloat::default();
+            self.afloat.up.resize(data.shapes.len(), false);
+            false
+        } else {
+            let (w, h, c) = (w as f32, h as f32, self.corner);
+            let corner = |x0, y0| Px { x0, y0, x1: x0 + c, y1: y0 + c };
+            let corners = [corner(0.0, 0.0), corner(w - c, 0.0), corner(0.0, h - c), corner(w - c, h - c)];
+            let rest = rest_of(data, [self.next_image, self.images.len() as u32]);
+            self.afloat.find(data, &screen, if c > 0.0 { &corners } else { &[] }, rest) && self.damage.valid
+        };
         let mut plan = std::mem::take(&mut self.plan);
-        Self::plan_into(data, screen, &mut grid, &mut plan);
-        self.grid = grid;
+        // With the same scene as in the last frame, its plan holds too.
+        if !still {
+            Self::plan_into(data, &self.afloat.up, screen, &mut self.grid, &mut plan);
+        }
         self.release_levels(&plan);
-        // Backdrops for the passes with glass. A new one makes the frame full.
-        for (pi, pass) in plan.passes.iter().enumerate() {
-            if !pass.glass.is_empty() {
-                self.ensure_level(pi, pass.base());
+        let areas = if still {
+            Areas::default()
+        } else {
+            // Backdrops for the passes with glass. A new one makes the frame full.
+            for (pi, pass) in plan.passes.iter().enumerate() {
+                if !pass.glass.is_empty() {
+                    self.ensure_level(pi, pass.base());
+                }
             }
-        }
-        if self.full_redraw {
-            self.damage.valid = false;
-        }
-        let areas = self.damage.find(data, &plan, screen, |i| self.images.contains_key(&i.0));
+            if self.full_redraw {
+                self.damage.valid = false;
+            }
+            self.damage.find(data, &plan, screen, |i| self.images.contains_key(&i.0))
+        };
+        let same = !self.afloat.take(data, &self.damage.masks, |i| self.images.contains_key(&i.0));
         self.plan = plan;
         self.found = Some(areas);
-        if areas.is_empty() {
+        if areas.is_empty() && same {
             let last = self.frame_stats;
             self.frame_stats = FrameStats {
                 gpu_ms: last.gpu_ms,
@@ -2155,7 +2423,7 @@ impl Renderer {
                 ..Default::default()
             };
         }
-        !areas.is_empty()
+        !(areas.is_empty() && same)
     }
 
     /// The frame that [`Self::changed`] looked at was not drawn, so the next one is drawn in full.
@@ -2209,6 +2477,31 @@ impl Renderer {
     #[cfg(target_os = "macos")]
     pub fn has_scene_alpha(&self) -> bool {
         self.scene_format == CLEAR_FORMAT
+    }
+
+    /// How many shapes of the last frame were drawn on top of the finished picture.
+    #[cfg(test)]
+    pub(crate) fn on_top(&self) -> usize {
+        self.afloat.shapes.len()
+    }
+
+    /// Makes the pipeline that draws shapes on top of the finished picture, whose format it has.
+    fn ensure_top_pipe(&mut self) {
+        if self.top_pipe.is_some() {
+            return;
+        }
+        let layout = pipe_layout(&self.device, &[&self.shape_layout, &self.atlas_layout, &self.image_layout]);
+        self.top_pipe = Some(pipe(
+            &self.device,
+            "shape on top",
+            &layout,
+            &self.shaders.shape,
+            ("vs", "fs"),
+            wgpu::PrimitiveTopology::TriangleStrip,
+            self.output,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            true,
+        ));
     }
 
     /// Makes the soft image pipeline. Older AMD drivers crash while compiling its shader, so
@@ -2283,6 +2576,9 @@ impl Renderer {
         if self.found.is_none() {
             self.changed(data, w, h);
         }
+        if !self.afloat.shapes.is_empty() {
+            self.ensure_top_pipe();
+        }
         // Everything drawn is cut to each area in turn.
         let areas = self.found.take().unwrap_or_default();
         let area = areas.bounds();
@@ -2304,6 +2600,9 @@ impl Renderer {
             plan.cut(&areas, bedded);
         }
         let below = if cut { 0 } else { bedded as u32 };
+        // Where those drawn on top of the finished picture are in the list.
+        let top = plan.shapes.len() as u32;
+        plan.shapes.extend_from_slice(&self.afloat.shapes);
         // A part of the window is cleared by a rectangle in the clear color,
         // drawn first in the first pass.
         let mut backing = data.clear;
@@ -2410,7 +2709,7 @@ impl Renderer {
             probe_ranges.push(first..probe_list.len() as u32);
         }
 
-        let masks_new = self.masks.write(&dev, &q, &data.masks);
+        let masks_new = self.masks.write_new(&dev, &q, &data.masks);
         if self.shapes.write(&dev, &q, &plan.shapes) | masks_new {
             self.shape_group = Self::group4(
                 &dev,
@@ -2421,7 +2720,10 @@ impl Renderer {
                 &[&self.shapes],
             );
         }
-        if self.glasses.write(&dev, &q, &glasses) | self.gshapes.write(&dev, &q, &data.gshapes) | masks_new {
+        // Without anything to draw in the scene no glass is needed.
+        let glass_new = !nothing
+            && self.glasses.write_new(&dev, &q, &glasses) | self.gshapes.write_new(&dev, &q, &data.gshapes);
+        if glass_new | masks_new {
             self.glass_group = Self::group4(
                 &dev,
                 &self.glass_layout,
@@ -2434,19 +2736,20 @@ impl Renderer {
         let t = self.targets.as_ref().unwrap();
         let size = [w as f32, h as f32];
         let tex_size = [t.tex.0 as f32, t.tex.1 as f32];
-        q.write_buffer(
-            &self.globals,
-            0,
-            bytemuck::bytes_of(&Globals {
-                size,
-                tex_size,
-                light: data.light,
-                time: data.time,
-                ppp: data.ppp,
-                quality: self.quality_step() as f32,
-                behind: [data.clear[0], data.clear[1], data.clear[2]],
-            }),
-        );
+        let globals = Globals {
+            size,
+            tex_size,
+            light: data.light,
+            time: data.time,
+            ppp: data.ppp,
+            quality: self.quality_step() as f32,
+            behind: [data.clear[0], data.clear[1], data.clear[2]],
+        };
+        // No shader reads the time, which alone is no reason to write them again.
+        let hash = hash_bytes(1, bytemuck::bytes_of(&Globals { time: 0.0, ..globals }));
+        if std::mem::replace(&mut self.globals_hold, hash) != hash {
+            q.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        }
         let n_probes = probe_list.len();
         if n_probes > 0 {
             rects.clear();
@@ -2470,12 +2773,12 @@ impl Renderer {
         let time_this = self.timing.as_ref().filter(|t| t.state.load(Ordering::Acquire) == 0);
         let mut fs = FrameStats {
             passes: 0,
-            shapes: if nothing { 0 } else { plan.shapes.len() as u32 },
+            shapes: plan.shapes.len() as u32,
             glasses: data.glasses.len() as u32,
             gpu_ms: self.frame_stats.gpu_ms,
             gpu_ms_last: self.frame_stats.gpu_ms_last,
             captured_px: 0,
-            redrawn_px: areas.area() as u64,
+            redrawn_px: (areas.area() + self.afloat.area) as u64,
             kept: bedded as u32,
             quality: Quality::from_step(self.quality_step()),
         };
@@ -2756,6 +3059,21 @@ impl Renderer {
             let corner = (self.corner.max(0.0).round() as u32).min(0xFFFF);
             let inst = ((side_w.min(0xFFFF)) << 16) | corner;
             rp.draw(0..3, inst..inst + 1);
+            if let Some(pipe) = self.top_pipe.as_ref().filter(|_| !self.afloat.shapes.is_empty()) {
+                // Of the scene's size, of which the window may show a little less.
+                rp.set_viewport(0.0, 0.0, tex_size[0], tex_size[1], 0.0, 1.0);
+                rp.set_pipeline(pipe);
+                rp.set_bind_group(0, &self.shape_group, &[]);
+                rp.set_bind_group(1, &self.atlas_group, &[]);
+                let mut start = top;
+                for &(image, end) in &self.afloat.runs {
+                    if let Some((_, g)) = self.images.get(&image.0) {
+                        rp.set_bind_group(2, g, &[]);
+                        rp.draw(0..4, start..top + end);
+                    }
+                    start = top + end;
+                }
+            }
         }
         if let Some(side_view) = side_target {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3204,6 +3522,184 @@ mod tests {
         let areas = find(&frame(5.0));
         assert_eq!(areas.iter().count(), 2, "{areas:?}");
         assert!(areas.area() < areas.bounds().area() * 0.2);
+    }
+
+    #[test]
+    fn small_things_that_keep_moving_are_drawn_on_top_with_what_lies_above_them() {
+        #[derive(Clone, Copy)]
+        enum Thing {
+            Still(f32, f32, f32, f32),
+            Moves(f32, f32, f32, f32),
+            Glass(f32),
+        }
+        use Thing::*;
+        let screen = Px { x0: 0.0, y0: 0.0, x1: 1024.0, y1: 512.0 };
+        let run = |afloat: &mut Afloat, frames: std::ops::Range<u32>, things: &[Thing]| {
+            for n in frames {
+                let mut d = DrawData { ppp: 1.0, ..Default::default() };
+                d.layers.push(LayerStart { layer: 0, shapes: 0 });
+                for t in things {
+                    let (x, y, w, h) = match *t {
+                        Still(x, y, w, h) => (x, y, w, h),
+                        Moves(x, y, w, h) => (x + (n % 5) as f32, y, w, h),
+                        Glass(x) => {
+                            glass_at(&mut d, x, false);
+                            continue;
+                        }
+                    };
+                    shape_at(&mut d, x, w);
+                    d.shapes.last_mut().unwrap().rect = [x, y, x + w, y + h];
+                }
+                afloat.find(&d, &screen, &[], rest_of(&d, [0, 0]));
+                afloat.take(&d, &[], |_| true);
+            }
+            afloat.up.iter().enumerate().filter(|(_, up)| **up).map(|(i, _)| i).collect::<Vec<_>>()
+        };
+        let on_top = |things: &[Thing]| run(&mut Afloat::default(), 0..9, things);
+        let page = Still(0., 0., 1024., 512.);
+        // The one that moves and the label on it, but not what lies below or somewhere else.
+        assert_eq!(on_top(&[page, Still(95., 195., 40., 30.), Moves(100., 200., 8., 8.), Still(104., 204., 30., 10.), Still(300., 300., 9., 9.)]), [2, 3]);
+        // What lies above and is large, or glass, holds down what is below it, and that what is below that.
+        assert_eq!(on_top(&[Moves(100., 200., 8., 8.), Moves(500., 200., 8., 8.), Still(90., 190., 200., 200.)]), [1]);
+        assert_eq!(on_top(&[Moves(100., 50., 8., 8.), Moves(300., 50., 8., 8.), Glass(100.), Moves(100., 50., 8., 8.)]), [1, 2]);
+        assert_eq!(on_top(&[Moves(100., 200., 20., 20.), Moves(118., 200., 20., 20.), Still(140., 190., 200., 200.)]), []);
+        // Too much of it is as cheap in the scene.
+        let many: Vec<_> = (0..40).map(|i| Moves((i % 8) as f32 * 120., (i / 8) as f32 * 100., 60., 60.)).collect();
+        assert_eq!(on_top(&many), []);
+        // One that comes before the others makes no difference. It is taken for the one that moves too, for a moment.
+        let mut afloat = Afloat::default();
+        assert_eq!(run(&mut afloat, 0..9, &[page, Moves(100., 200., 8., 8.), Still(300., 300., 9., 9.)]), [1]);
+        assert_eq!(run(&mut afloat, 9..10, &[page, Still(600., 300., 9., 9.), Moves(100., 200., 8., 8.), Still(300., 300., 9., 9.)]), [1, 2]);
+        // It rests: on top for a moment, and then back in the scene.
+        let rests = [page, Still(600., 300., 9., 9.), Still(100., 200., 8., 8.), Still(300., 300., 9., 9.)];
+        assert_eq!(run(&mut afloat, 0..8, &rests).last(), Some(&2));
+        assert_eq!(run(&mut afloat, 0..40, &rests), []);
+        // A change now and then is not worth it.
+        for n in 0..9 {
+            let x = 100. + n as f32 * 3.;
+            assert_eq!(run(&mut afloat, 0..9, &[page, Still(x, 200., 8., 8.)]), []);
+        }
+    }
+
+    #[test]
+    fn the_parts_of_the_window_miss_nothing_that_lies_in_them() {
+        let screen = Px { x0: 0.0, y0: 0.0, x1: 1434.0, y1: 903.0 };
+        let mut seed = 11u32;
+        let mut next = |n: f32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 8) as f32 / (1 << 24) as f32 * n
+        };
+        let mut some = |most: f32| {
+            let (x0, y0) = (next(1434.0), next(903.0));
+            Px { x0, y0, x1: x0 + next(most), y1: y0 + next(most) }.intersect(&screen)
+        };
+        let (mut met, mut passed) = (0, 0);
+        for _ in 0..400 {
+            let (mut parts, a, b) = (Parts::of(&screen), some(90.0), some(300.0));
+            assert!(!parts.hold(&b));
+            parts.add(&a);
+            assert!(parts.hold(&b) || !a.intersects(&b), "{a:?} {b:?}");
+            met += u32::from(a.intersects(&b));
+            passed += u32::from(!parts.hold(&b));
+        }
+        assert!(met > 10 && passed > 200, "{met} {passed}");
+        // All of it, edges included.
+        let mut parts = Parts::of(&screen);
+        parts.add(&screen);
+        assert!(parts.rows.iter().all(|row| *row == u64::MAX));
+    }
+
+    #[test]
+    fn what_cannot_be_drawn_on_top_stays_in_the_scene() {
+        let screen = Px { x0: 0.0, y0: 0.0, x1: 1024.0, y1: 512.0 };
+        let corner = Px { x0: 0.0, y0: 0.0, x1: 14.0, y1: 14.0 };
+        let on_top = |x: f32, kind: u32| {
+            let mut afloat = Afloat::default();
+            for n in 0..9 {
+                let mut d = DrawData { ppp: 1.0, ..Default::default() };
+                d.layers.push(LayerStart { layer: 0, shapes: 0 });
+                shape_at(&mut d, x, 8.0);
+                (d.shapes[0].rect, d.shapes[0].kind) = ([x, 2.0, x + 8.0 + (n % 5) as f32, 10.0], kind);
+                afloat.find(&d, &screen, &[corner], rest_of(&d, [0, 0]));
+            }
+            afloat.up[0]
+        };
+        assert!(on_top(100.0, 0));
+        // The round corner of the window is cut out of the scene, and a soft image has a pipeline of its own.
+        assert!(!on_top(8.0, 0) && !on_top(100.0, SOFT_IMAGE));
+    }
+
+    #[test]
+    fn a_frame_is_shown_when_something_on_top_looks_different() {
+        let screen = Px { x0: 0.0, y0: 0.0, x1: 1024.0, y1: 512.0 };
+        let mut afloat = Afloat::default();
+        let mut shown = |x: f32, there: bool| {
+            let mut d = DrawData { ppp: 1.0, ..Default::default() };
+            d.layers.push(LayerStart { layer: 0, shapes: 0 });
+            shape_at(&mut d, x, 8.0);
+            afloat.find(&d, &screen, &[], rest_of(&d, [0, 0]));
+            afloat.take(&d, &[], |_| there)
+        };
+        for n in 0..9 {
+            shown(100.0 + n as f32, true);
+        }
+        assert!(shown(120.0, true) && !shown(120.0, true));
+        // Its image is gone.
+        assert!(shown(120.0, false) && !shown(120.0, false));
+    }
+
+    #[test]
+    fn the_scene_is_left_alone_while_only_things_on_top_of_it_change() {
+        let screen = Px { x0: 0.0, y0: 0.0, x1: 1024.0, y1: 512.0 };
+        let mut n = 0.0;
+        let mut frame = || {
+            n += 1.0;
+            let mut d = DrawData { ppp: 1.0, ..Default::default() };
+            d.layers.extend([0, 1, 2].map(|i| LayerStart { layer: i, shapes: i }));
+            shape_at(&mut d, 0.0, 300.0);
+            shape_at(&mut d, 100.0, 300.0);
+            d.masks.push(Zeroable::zeroed());
+            glass_at(&mut d, 700.0, false);
+            shape_at(&mut d, 500.0 + n, 8.0);
+            d
+        };
+        let mut afloat = Afloat::default();
+        let mut find = |d: &DrawData, images| afloat.find(d, &screen, &[], rest_of(d, images));
+        let same: Vec<_> = (0..6).map(|_| find(&frame(), [1, 1])).collect();
+        // In the second frame it leaves the scene.
+        assert_eq!(same, [false, false, true, true, true, true]);
+        let changes: [fn(&mut DrawData); 12] = [
+            |d| d.shapes[0].color[0] += 0.5,
+            |d| shape_at(d, 900.0, 8.0),
+            |d| d.cmds.swap(1, 2),
+            |d| d.cmds[0] = Cmd::Shapes { start: 0, end: 1, image: ImageId(5) },
+            |d| {
+                d.shapes.swap(0, 1);
+                (d.layers[0].layer, d.layers[1].layer) = (1, 0)
+            },
+            |d| d.glasses[0].opacity += 0.5,
+            |d| d.gshapes[0].half[0] += 1.0,
+            |d| d.masks[0].radius[0] += 1.0,
+            |d| d.masks.push(Zeroable::zeroed()),
+            |d| d.clear[0] += 0.5,
+            |d| d.light[0] += 0.5,
+            |d| d.ppp += 0.5,
+        ];
+        for (k, change) in changes.iter().enumerate() {
+            // What changed before has cooled down.
+            for _ in 0..16 {
+                find(&frame(), [1, 1]);
+            }
+            let mut d = frame();
+            change(&mut d);
+            // It is there, still there, and gone again.
+            assert!(!find(&d, [1, 1]), "change {k}");
+            assert!(find(&d, [1, 1]), "change {k}");
+            assert!(!find(&frame(), [1, 1]), "change {k}");
+            assert!(find(&frame(), [1, 1]), "change {k}");
+        }
+        // An image came or went.
+        assert!(!find(&frame(), [2, 1]) && !find(&frame(), [2, 2]) && find(&frame(), [2, 2]));
     }
 
     #[test]

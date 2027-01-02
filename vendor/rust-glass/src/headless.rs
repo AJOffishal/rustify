@@ -420,6 +420,199 @@ mod tests {
         }
     }
 
+    /// Falling snow costs the flakes, not the page and the glass they fall in front of.
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn small_things_all_over_a_still_page_are_drawn_on_top_of_it() {
+        struct Snow(u32);
+        impl App for Snow {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                self.0 += 1;
+                let (n, all) = (self.0, ctx.screen);
+                let mut p = ctx.background();
+                p.fill(all, 0., Color::hex(0x203040));
+                for i in 0..54 {
+                    let at = vec2((i % 9) as f32 * 54., (i / 9) as f32 * 54.);
+                    p.fill(Rect::from_min_size(at, vec2(44., 46.)), 6., Color::hex(0x204080 + i * 0x010301));
+                }
+                // From here on something moves on the page as well.
+                let w = if n > 40 { (n * 3 % 24) as f32 } else { 0. };
+                p.fill(Rect::from_min_size(vec2(424., 20.), vec2(4. + w, 6.)), 3., Color::WHITE);
+                let pane = |ctx: &mut Context, layer: usize, name: &'static str, r: Rect| {
+                    // No shadow: where it is so faint that it may cover what comes later, it darkens the flakes a bit.
+                    let mut g = Glass::new(r, 16., Material { blur: 6., shadow: 0., ..ctx.theme.regular });
+                    ctx.prepare_glass(Id::new(name), &mut g, false);
+                    let all = ctx.screen;
+                    let mut p = ctx.painter(layer, all);
+                    p.glass(&g);
+                    p.fill(Rect::from_min_size(r.min + vec2(12., 12.), vec2(60., 8.)), 4., Color::WHITE);
+                };
+                let bar = ctx.layer(Id::new("bar"), Order::Bar);
+                pane(ctx, bar, "bar glass", Rect::from_min_size(vec2(60., 200.), vec2(250., 80.)));
+                let snow = ctx.layer(Id::new("snow"), Order::Popover);
+                let mut p = ctx.painter(snow, all);
+                // Each in a place of its own. They stop in the end.
+                let t = n.min(90) as f32;
+                for i in 0..90 {
+                    let (k, r) = (i as f32, 1.5 + (i % 4) as f32);
+                    let at = vec2((i % 10) as f32 * 48. + (k * 13. + t * 0.7) % 38., (i / 10) as f32 * 35. + (k * 29. + t * 1.9) % 25.);
+                    p.fill(Rect::from_min_size(at, vec2(r, r) * 2.), r, Color::white(0.7));
+                }
+                // Glass above the flakes shows them, so they have to be there when it looks.
+                if (60..65).contains(&n) {
+                    let toast = ctx.layer(Id::new("toast"), Order::Toast);
+                    pane(ctx, toast, "toast glass", Rect::from_min_size(vec2(160., 20.), vec2(200., 60.)));
+                }
+            }
+        }
+        let run = |full: bool| {
+            let mut host = Headless::new(480, 320, 1.).unwrap();
+            host.set_full_redraw(full);
+            let mut page = Snow(0);
+            (1..140).map(|n| {
+                host.step(&mut page, 0.033, &[]);
+                (n, host.pixels(), host.info.gpu)
+            }).collect::<Vec<_>>()
+        };
+        let (part, whole) = (run(false), run(true));
+        // The flakes count as drawn: from the frames that were, an app can tell how many more there is time for.
+        let few = |px: u64| (1..480 * 320 / 16).contains(&px);
+        for ((n, a, s), (_, b, _)) in part.iter().zip(&whole) {
+            // Blended in 8 bits instead of 10.
+            let far = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(far <= 2, "frame {n} is off by {far}");
+            match n {
+                // The glass has faded in.
+                20..40 => assert!(few(s.redrawn_px) && s.passes == 0 && s.captured_px == 0 && s.shapes == 90, "{n}: {s:?}"),
+                // The bar on the page moves all the time too, so it comes along.
+                45..60 | 75..90 => assert!(few(s.redrawn_px) && s.passes == 0 && s.shapes == 91, "{n}: {s:?}"),
+                // All but the bar are part of the page again once they have been still for a while.
+                130.. => assert!(few(s.redrawn_px) && s.passes == 0 && s.shapes == 1, "{n}: {s:?}"),
+                _ => {}
+            }
+        }
+        let snowed = |p: &[u8]| p.chunks(4).filter(|p| p[..3].iter().all(|v| *v > 170)).count();
+        assert!(snowed(&part[30].1) > 1000);
+    }
+
+    /// The window was lost between the look at a frame and the drawing of it, so all of it is drawn
+    /// again, even when all that moved in it lies on top.
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn a_frame_that_was_not_shown_is_drawn_again() {
+        struct Dot(f32);
+        impl App for Dot {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let all = ctx.screen;
+                ctx.background().fill(all, 0., Color::hex(0x203040));
+                ctx.background().fill(Rect::from_min_size(vec2(20. + self.0, 20.), vec2(8., 8.)), 4., Color::WHITE)
+            }
+        }
+        let mut host = Headless::new(200, 100, 1.).unwrap();
+        (0..9).for_each(|n| host.step(&mut Dot(n as f32), 0.016, &[]));
+        assert!(host.renderer.on_top() == 1 && host.info.gpu.passes == 0);
+        host.renderer.forget();
+        host.step(&mut Dot(8.), 0.016, &[]);
+        assert!(host.info.gpu.passes == 1 && host.info.gpu.redrawn_px >= 200 * 100, "{:?}", host.info.gpu);
+    }
+
+    /// The light in the glass turns with the device, also when nothing else in the frame changes.
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn light_that_moves_reaches_the_glass() {
+        let mut host = Headless::new(400, 200, 1.).unwrap();
+        let mut at = |tilt: f32| {
+            host.ctx.set_tilt(vec2(tilt, 0.));
+            drawn(&mut host, 6.)
+        };
+        let (left, right) = (at(-0.6), at(0.6));
+        assert!(left.iter().zip(&right).any(|(a, b)| a.abs_diff(*b) > 4))
+    }
+
+    /// Whatever moves, and whatever lies above and below it, looks as if all of the window had been drawn.
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn a_heap_of_things_looks_the_same_however_it_is_drawn() {
+        /// Its number, the frame, and whether only small things move, and only above the page.
+        struct Heap(u32, u32, bool);
+        impl App for Heap {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                self.1 += 1;
+                let (mut seed, n, all) = (self.0, self.1, ctx.screen);
+                let mut dice = |below: u32| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed >> 8) % below
+                };
+                let clear = ctx.clear_color.a < 1.;
+                ctx.background().fill(all, 0., Color::hex(0x304050).fade(if clear { 0.5 } else { 1. }));
+                for i in 0..60 {
+                    let layer = ctx.layer(Id::new("layer").with(i / 20), [Order::Content, Order::Bar, Order::Popover][i / 20]);
+                    let (kind, color, sway) = (dice(12), Color::hex(0x404040 + dice(0xb0b0b0)), dice(3) * 2);
+                    // One in two moves, and some of them stop in between.
+                    let goes = n as f32 * if dice(2) == 0 && (n < 24 || dice(2) == 0) && (!self.2 || i >= 20) { 1.3 } else { 0. };
+                    let kind = if self.2 && i >= 20 { kind % 9 } else { kind };
+                    let size = if kind < 9 { vec2(3. + dice(11) as f32, 3. + dice(9) as f32) } else { vec2(90. + dice(160) as f32, 70. + dice(90) as f32) };
+                    let at = vec2(dice(380) as f32, dice(280) as f32) + vec2((goes * 0.4).sin(), (goes * 0.3).cos()) * sway as f32;
+                    // Some are only there from time to time.
+                    let gone = dice(7) == 0 && n / 9 % 2 == i as u32 / 2 % 2;
+                    let (r, clip) = (Rect::from_min_size(at, size), if dice(6) == 0 { Rect::from_min_size(vec2(100., 50.), vec2(160., 150.)) } else { all });
+                    if gone {
+                        continue;
+                    }
+                    if kind > 10 {
+                        let mut g = Glass::new(r, 14., Material { blur: 5., shadow: 0., ..ctx.theme.regular });
+                        ctx.prepare_glass(Id::new("glass").with(i), &mut g, false);
+                        ctx.painter(layer, clip).glass(&g);
+                        continue;
+                    }
+                    let mut p = ctx.painter(layer, clip);
+                    match kind {
+                        0 => p.line(r.min, r.max, 3., color),
+                        1 => p.icon(r.center(), 12., Icon::Play, color),
+                        2 => p.turned(0.6, |p| p.fill(r, 2., color)),
+                        _ => p.fill(r, 3., color),
+                    }
+                }
+            }
+        }
+        // Frames with something on top, and those where nothing else was drawn.
+        let (mut on_top, mut alone, mut worst) = (0, 0, 0);
+        for see_through in [false, true] {
+            let mut hosts = [false, true].map(|full| {
+                let mut host = Headless::with(400, 300, 1., see_through).unwrap();
+                if see_through {
+                    host.ctx.clear_color = Color::hex(0x406080).alpha(0.4)
+                }
+                host.set_full_redraw(full);
+                host
+            });
+            for seed in 0..6 {
+                let mut heaps = [0, 1].map(|_| Heap(seed * 977 + 5, 0, seed % 2 == 1));
+                for n in 0..50 {
+                    for (host, heap) in hosts.iter_mut().zip(&mut heaps) {
+                        // As on Linux, where the window itself has round corners.
+                        host.renderer.corner = if seed % 3 == 0 { 14. } else { 0. };
+                        host.step(heap, 0.016, &[]);
+                    }
+                    let [part, _] = &hosts;
+                    on_top += u32::from(part.renderer.on_top() > 0);
+                    alone += u32::from(part.renderer.on_top() > 0 && part.info.gpu.passes == 0);
+                    if n % 3 == 2 {
+                        let [a, b] = [0, 1].map(|i| hosts[i].pixels());
+                        // Drawn in an earlier pass, what lies above glass but next to it gives the glass a hint of its
+                        // color. On top of everything it does not.
+                        let far = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                        let hinted = a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+                        assert!(far <= 8 && hinted < 400, "frame {n} of {seed} is off by {far}, {hinted} times, see through {see_through}");
+                        worst = worst.max(far);
+                    }
+                }
+            }
+        }
+        println!("{on_top} of 600 frames with something on top, {alone} with nothing else, off by {worst} at most");
+        assert!(on_top > 300 && alone > 60);
+    }
+
     #[test]
     #[ignore = "requires a graphics adapter"]
     fn a_window_looks_the_same_after_it_was_closed() {
