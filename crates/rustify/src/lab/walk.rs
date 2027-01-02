@@ -9007,7 +9007,9 @@ async fn partial_frames_match_full_ones() {
             w.host.set_full_redraw(false);
             let worst = part.iter().zip(&full).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             let many = part.iter().zip(&full).filter(|(a, b)| a != b).count();
-            assert!(worst <= 1, "{tag}, page {n}: {many} values differ by up to {worst}");
+            // What moves is blended into the finished picture, which has 8 bits for a color and not 10 like the one below it.
+            // So every layer of it is rounded once more.
+            assert!(worst <= 3, "{tag}, page {n}: {many} values differ by up to {worst}");
         }
         // While music plays only the seek line and the marks of the song move.
         w.go(list("m_rain")).await;
