@@ -28,6 +28,10 @@ const CLEAR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const MIPS: u32 = 6;
 const PAD: u32 = 32;
 const MAX_PROBES: u64 = 512;
+/// The most bindings that are alive at one time. Direct3D takes memory for all of them at the start, which for the
+/// usual million was 61 MB on an Intel card. An image has one of them and takes at least 64 KB for itself, so memory
+/// runs out long before they do.
+const MAX_BINDINGS: u32 = 1 << 15;
 const INFO_STRIDE: u64 = 256;
 const MAX_PASSES: u64 = 64;
 /// Format of the half resolution target. It needs a real alpha channel. The glass
@@ -119,9 +123,15 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rust-glass"),
             required_features: features,
-            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
-            // The preset for low usage grows its blocks to 64 MB, of which a third stayed empty.
-            memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(16 << 20) },
+            required_limits: wgpu::Limits {
+                max_non_sampler_bindings: MAX_BINDINGS,
+                ..wgpu::Limits::default().using_resolution(adapter.limits())
+            },
+            // The preset for low usage grows its blocks to 64 MB, of which a third stayed empty. What is larger
+            // than a block, like a picture of the whole window, gets its own memory.
+            memory_hints: wgpu::MemoryHints::Manual {
+                suballocated_device_memory_block_size: (4 << 20)..(8 << 20),
+            },
             ..Default::default()
         }))
         .map_err(|e| format!("no graphics device: {e}"))?;
@@ -2829,6 +2839,34 @@ mod tests {
         gpu.device.destroy();
         let _ = gpu.device.poll(wgpu::PollType::Poll);
         assert!(gpu.lost());
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn a_device_takes_little_memory_that_it_does_not_use() {
+        let gpu = Gpu::new(Gpu::instance(), None, true).expect("a GPU");
+        assert!(gpu.device.limits().max_non_sampler_bindings <= 1 << 15);
+        // 13 MB in images of 1 MB, for which blocks that double up to 16 MB took 28.
+        let images: Vec<_> = (0..13)
+            .map(|_| {
+                gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d { width: 512, height: 512, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                })
+            })
+            .collect();
+        // Only Direct3D and Vulkan can tell.
+        if let Some(r) = gpu.device.generate_allocator_report() {
+            let sizes: Vec<_> = r.blocks.iter().map(|b| b.size >> 20).collect();
+            assert!(sizes.iter().all(|s| *s <= 8), "blocks of {sizes:?} MB");
+        }
+        drop(images);
     }
 
     fn glass_at(data: &mut DrawData, x: f32, probe: bool) {
